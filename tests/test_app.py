@@ -1376,6 +1376,20 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
     path = "src/shared.py"
 
     class FileViewRepository(FixtureRepository):
+        def load_staged_changes(self) -> tuple[FileChange, ...]:
+            return (
+                self._file_change(path, "staged before", "staged after"),
+                self._file_change("other.py", "unrelated staged before", "unrelated staged after"),
+            )
+
+        def load_unstaged_changes(self) -> tuple[FileChange, ...]:
+            return (
+                self._file_change(path, "unstaged before", "unstaged after"),
+                self._file_change(
+                    "other.py", "unrelated unstaged before", "unrelated unstaged after"
+                ),
+            )
+
         def load_stack(self) -> tuple[Patch, ...]:
             shared = self._file_change(path, "older before", "older after")
             second = replace(
@@ -1430,14 +1444,17 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             await pilot.press("f")
             assert file_preview.has_focus and file_preview.read_only
             assert not patch_preview.display
-            assert [
-                line for line in file_preview.text.splitlines() if line.startswith("Patch: ")
-            ] == [
+            sections = file_preview.text.split("\n\n")
+            assert [section.splitlines()[0] for section in sections] == [
+                "Unstaged changes",
+                "Staged changes",
                 "Patch: hidden",
                 "Patch: newer",
                 "Patch: older",
                 "Patch: older",
             ]
+            assert "+unstaged after" in sections[0]
+            assert "+staged after" in sections[1]
             assert "@@ -20 +21 @@\n-before second\n+after second" in file_preview.text
             assert "unrelated" not in file_preview.text
 

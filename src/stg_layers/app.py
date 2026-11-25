@@ -374,10 +374,7 @@ class StgLayersApp(App[None]):
         if item is None or item.file_path is None or self._loaded_data is None:
             self._close_file_preview()
             return
-        patches = self._require_loaded_patches()
-        if self.newest_first:
-            patches = tuple(reversed(patches))
-        file_preview.show_file(item.file_path, patches)
+        file_preview.show_file(item.file_path, *self._loaded_data, newest_first=self.newest_first)
         self.query_one("#selection-title", Static).update(f"File: {item.file_path}")
 
     def _close_file_preview(self) -> None:

@@ -145,8 +145,8 @@ order. Additions only have a new number, and removals only have an old number.
 Headers and wrapped continuations have blank gutters.
 
 Press **f** from the tree or diff preview with a file or hunk selected to open
-**File view**. It combines changes to that repository path from every patch in
-the stack, in the current display order, with the patch name above each hunk.
+**File view**. It combines staged, unstaged, and patch changes to that repository
+path in the current display order. Each hunk is labeled with its source.
 The file view is read-only and supports whole-line selection. Press **f** again
 to return to the patch preview.
 
