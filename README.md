@@ -144,7 +144,13 @@ The gutter shows old-file and new-file line numbers from each hunk, in that
 order. Additions only have a new number, and removals only have an old number.
 Headers and wrapped continuations have blank gutters.
 
-These commands apply when the **diff preview** is focused.
+Press **f** from the tree or diff preview with a file or hunk selected to open
+**File view**. It combines changes to that repository path from every patch in
+the stack, in the current display order, with the patch name above each hunk.
+The file view is read-only and supports whole-line selection. Press **f** again
+to return to the patch preview.
+
+These commands apply when the **patch preview** is focused.
 For patch transfers, **s** moves toward older patches and **d** toward newer
 patches, regardless of tree order.
 

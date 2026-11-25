@@ -1,5 +1,5 @@
 from textual.binding import Binding
-from textual.widgets import TextArea, Tree
+from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.models import FileChange, Patch, PatchStatus, TreeItem
@@ -8,6 +8,7 @@ from stg_layers.tree_builder import TreeBuilder
 
 class LayerTree(Tree[TreeItem]):
     BINDINGS = [
+        Binding("f", "toggle_file_view", "File view"),
         Binding("m", "choose_move_target", "Move to…", priority=True),
         Binding(
             "enter",
@@ -43,6 +44,9 @@ class LayerTree(Tree[TreeItem]):
         Binding("right", "expand_or_child", show=False),
     ]
 
+    async def action_toggle_file_view(self) -> None:
+        await self.app.run_action("toggle_file_view")
+
     async def action_choose_move_target(self) -> None:
         await self.app.run_action("choose_move_target(False)")
 
@@ -76,10 +80,10 @@ class LayerTree(Tree[TreeItem]):
         elif node.parent is not None and node.parent != self.root:
             self.move_cursor(node.parent, animate=False)
 
-    def action_expand_or_child(self) -> None:
+    async def action_expand_or_child(self) -> None:
         node = self.cursor_node
         if node is not None and node.data is not None and node.data.is_hunk:
-            self.app.query_one("#diff-view", TextArea).focus()
+            await self.app.run_action("focus_preview")
             return
         if node is None or not node.allow_expand:
             return

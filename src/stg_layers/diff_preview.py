@@ -45,15 +45,9 @@ def _diff_line_numbers(text: str) -> dict[int, tuple[str, str]]:
     return numbers
 
 
-class DiffPreview(TextArea):
+class DiffTextArea(TextArea):
     BINDINGS = [
-        Binding("m", "choose_move_target", "Move to…", priority=True),
-        Binding("n", "next_hunk", "Next hunk", priority=True),
-        Binding("p", "previous_hunk", "Previous hunk", priority=True),
-        Binding("enter", "apply_change", "Stage/unstage", priority=True),
-        Binding("s", "stage_selected_lines", "Stage lines", priority=True),
-        Binding("delete", "discard_preview_lines", "Discard lines", priority=True),
-        Binding("d", "remove_selected_lines", "Unstage/discard lines", priority=True),
+        Binding("f", "toggle_file_view", "File view", priority=True),
         Binding("shift+up,shift+left", "extend_line_selection(False)", show=False, priority=True),
         Binding("shift+down,shift+right", "extend_line_selection(True)", show=False, priority=True),
     ]
@@ -135,6 +129,21 @@ class DiffPreview(TextArea):
             self.action_extend_line_selection(True)
         else:
             self.move_cursor((min(self.document.line_count - 1, self.cursor_location[0] + 1), 0))
+
+    async def action_toggle_file_view(self) -> None:
+        await self.app.run_action("toggle_file_view")
+
+
+class DiffPreview(DiffTextArea):
+    BINDINGS = [
+        Binding("m", "choose_move_target", "Move to…", priority=True),
+        Binding("n", "next_hunk", "Next hunk", priority=True),
+        Binding("p", "previous_hunk", "Previous hunk", priority=True),
+        Binding("enter", "apply_change", "Stage/unstage", priority=True),
+        Binding("s", "stage_selected_lines", "Stage lines", priority=True),
+        Binding("delete", "discard_preview_lines", "Discard lines", priority=True),
+        Binding("d", "remove_selected_lines", "Unstage/discard lines", priority=True),
+    ]
 
     def action_next_hunk(self) -> None:
         self._navigate_hunk(forward=True)

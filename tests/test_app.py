@@ -1371,6 +1371,94 @@ def test_app_renders_patch_file_hunk_tree() -> None:
     asyncio.run(run_app())
 
 
+@pytest.mark.parametrize("from_tree", [True, False])
+def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tree: bool) -> None:
+    path = "src/shared.py"
+
+    class FileViewRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            shared = self._file_change(path, "older before", "older after")
+            second = replace(
+                shared.hunks[0],
+                index=1,
+                header="@@ -20 +21 @@",
+                diff_text="@@ -20 +21 @@\n-before second\n+after second\n",
+            )
+            return (
+                Patch(
+                    "older",
+                    PatchStatus.APPLIED,
+                    "",
+                    (replace(shared, hunks=(*shared.hunks, second)),),
+                ),
+                Patch(
+                    "newer",
+                    PatchStatus.CURRENT,
+                    "",
+                    (self._file_change(path, "newer before", "newer after"),),
+                ),
+                Patch(
+                    "hidden",
+                    PatchStatus.HIDDEN,
+                    "",
+                    (self._file_change(path, "hidden before", "hidden after"),),
+                ),
+                Patch(
+                    "unrelated",
+                    PatchStatus.UNAPPLIED,
+                    "",
+                    (self._file_change("other.py", "unrelated before", "unrelated after"),),
+                ),
+            )
+
+    async def run_app() -> None:
+        repository = FileViewRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            tree = app.query_one("#patch-tree", Tree)
+            patch_preview = app.query_one("#diff-view", TextArea)
+            file_preview = app.query_one("#file-view", TextArea)
+            node = next(
+                node
+                for node in walk_nodes(tree.root)
+                if node.data and node.data.is_file and node.data.patch_name == "newer"
+            )
+            tree.move_cursor(node)
+            await pilot.pause()
+            patch_text = patch_preview.text
+            (tree if from_tree else patch_preview).focus()
+            await pilot.press("f")
+            assert file_preview.has_focus and file_preview.read_only
+            assert not patch_preview.display
+            assert [
+                line for line in file_preview.text.splitlines() if line.startswith("Patch: ")
+            ] == [
+                "Patch: hidden",
+                "Patch: newer",
+                "Patch: older",
+                "Patch: older",
+            ]
+            assert "@@ -20 +21 @@\n-before second\n+after second" in file_preview.text
+            assert "unrelated" not in file_preview.text
+
+            row = file_preview.text.splitlines().index("-newer before")
+            file_preview.move_cursor((row, 0))
+            await pilot.press("shift+down")
+            assert file_preview.selected_text == "-newer before\n+newer after"
+            await pilot.press("n", "p", "s", "d", "m", "delete", "enter")
+            assert not repository.actions
+            assert not repository.discarded_hunks
+            assert tree.cursor_node is node
+            assert file_preview.has_focus and app.screen is app.screen_stack[0]
+
+            await pilot.press("f")
+            assert patch_preview.has_focus and not file_preview.display
+            assert patch_preview.text == patch_text
+            assert tree.cursor_node is node
+
+    asyncio.run(run_app())
+
+
 def test_view_settings_word_wrap_persists_across_hunk_navigation() -> None:
     async def run_app() -> None:
         app = StgLayersApp(FixtureRepository())

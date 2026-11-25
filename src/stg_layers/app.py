@@ -21,8 +21,9 @@ from stg_layers.dialogs import (
     PatchMessageDialog,
     ViewSettingsDialog,
 )
-from stg_layers.diff_preview import DiffPreview
+from stg_layers.diff_preview import DiffPreview, DiffTextArea
 from stg_layers.errors import RepositoryError
+from stg_layers.file_preview import FilePreview
 from stg_layers.models import FileChange, Patch, PatchStatus, TreeItem
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
@@ -178,7 +179,7 @@ class StgLayersApp(App[None]):
         padding-bottom: 1;
     }
 
-    #diff-view {
+    #diff-view, #file-view {
         height: 1fr;
     }
 
@@ -276,6 +277,13 @@ class StgLayersApp(App[None]):
                     soft_wrap=self._view_settings.word_wrap,
                     show_line_numbers=self._view_settings.show_diff_line_numbers,
                 )
+                file_preview = FilePreview(
+                    id="file-view",
+                    soft_wrap=self._view_settings.word_wrap,
+                    show_line_numbers=self._view_settings.show_diff_line_numbers,
+                )
+                file_preview.display = False
+                yield file_preview
         yield Static("Loading StGit stack...", id="status", markup=False)
         yield Footer()
 
@@ -322,8 +330,11 @@ class StgLayersApp(App[None]):
             self._shown_item is not None and item.selection_key == self._shown_item.selection_key
         )
         self._shown_item = item
-        self.query_one("#selection-title", Static).update(item.title)
         preview = self.query_one("#diff-view", TextArea)
+        if preview.display:
+            self.query_one("#selection-title", Static).update(item.title)
+        else:
+            self._refresh_file_preview()
         scroll = preview.scroll_offset
         selection = preview.selection
         preview.load_text(item.diff_text or "No text diff available.")
@@ -332,6 +343,53 @@ class StgLayersApp(App[None]):
             preview.scroll_to(scroll.x, scroll.y, animate=False, immediate=True)
         else:
             preview.scroll_home(animate=False, immediate=True)
+
+    def action_focus_preview(self) -> None:
+        file_preview = self.query_one("#file-view", FilePreview)
+        if file_preview.display:
+            file_preview.focus()
+        else:
+            self.query_one("#diff-view", DiffPreview).focus()
+
+    def action_toggle_file_view(self) -> None:
+        file_preview = self.query_one("#file-view", FilePreview)
+        if file_preview.display:
+            self._close_file_preview()
+            return
+        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        item = node.data if node is not None else None
+        if item is None or item.file_path is None or self._loaded_data is None:
+            return
+        self._show_tree_item(item)
+        self.query_one("#diff-view", DiffPreview).display = False
+        file_preview.display = True
+        self._refresh_file_preview()
+        file_preview.focus()
+
+    def _refresh_file_preview(self) -> None:
+        file_preview = self.query_one("#file-view", FilePreview)
+        if not file_preview.display:
+            return
+        item = self._shown_item
+        if item is None or item.file_path is None or self._loaded_data is None:
+            self._close_file_preview()
+            return
+        patches = self._require_loaded_patches()
+        if self.newest_first:
+            patches = tuple(reversed(patches))
+        file_preview.show_file(item.file_path, patches)
+        self.query_one("#selection-title", Static).update(f"File: {item.file_path}")
+
+    def _close_file_preview(self) -> None:
+        file_preview = self.query_one("#file-view", FilePreview)
+        restore_focus = file_preview.has_focus
+        file_preview.display = False
+        preview = self.query_one("#diff-view", DiffPreview)
+        preview.display = True
+        if self._shown_item is not None:
+            self.query_one("#selection-title", Static).update(self._shown_item.title)
+        if restore_focus:
+            preview.focus()
 
     def _show_status(self, message: str) -> None:
         self.query_one("#status", Static).update(message)
@@ -345,6 +403,7 @@ class StgLayersApp(App[None]):
     ) -> None:
         async def on_error(error: RepositoryError) -> None:
             self._loaded_data = None
+            self._refresh_file_preview()
             if not only_if_changed:
                 await self._show_error(error)
 
@@ -383,6 +442,7 @@ class StgLayersApp(App[None]):
                 preferred_selection=preferred_selection,
                 expansion_fallback_path=expansion_fallback_path,
             )
+            self._refresh_file_preview()
             count = len(patches)
             order = "newest first" if self.newest_first else "oldest first"
             self._show_status(
@@ -502,9 +562,9 @@ class StgLayersApp(App[None]):
             return
         previous = self._view_settings
         self._view_settings = settings
-        preview = self.query_one("#diff-view", DiffPreview)
-        preview.soft_wrap = settings.word_wrap
-        preview.show_line_numbers = settings.show_diff_line_numbers
+        for preview in self.query(DiffTextArea):
+            preview.soft_wrap = settings.word_wrap
+            preview.show_line_numbers = settings.show_diff_line_numbers
         if self._loaded_data is not None and (
             settings.newest_first != previous.newest_first
             or settings.omitted_patch_statuses != previous.omitted_patch_statuses
@@ -515,6 +575,7 @@ class StgLayersApp(App[None]):
                 omitted_patch_statuses=settings.omitted_patch_statuses,
             )
             order = "newest first" if self.newest_first else "oldest first"
+            self._refresh_file_preview()
             self._show_status(f"Showing {order}.")
         if self._config_path is not None:
             try:
