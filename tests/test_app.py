@@ -1397,6 +1397,8 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
                 index=1,
                 header="@@ -20 +21 @@",
                 diff_text="@@ -20 +21 @@\n-before second\n+after second\n",
+                source_start=20,
+                target_start=21,
             )
             return (
                 Patch(
@@ -1446,16 +1448,17 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             assert not patch_preview.display
             sections = file_preview.text.split("\n\n")
             assert [section.splitlines()[0] for section in sections] == [
-                "Unstaged changes",
-                "Staged changes",
-                "Patch: hidden",
-                "Patch: newer",
                 "Patch: older",
+                "Patch: newer",
+                "Patch: hidden",
+                "Staged changes",
+                "Unstaged changes",
                 "Patch: older",
             ]
-            assert "+unstaged after" in sections[0]
-            assert "+staged after" in sections[1]
-            assert "@@ -20 +21 @@\n-before second\n+after second" in file_preview.text
+            assert "+older after" in sections[0]
+            assert "+staged after" in sections[3]
+            assert "+unstaged after" in sections[4]
+            assert "@@ -20 +21 @@\n-before second\n+after second" in sections[5]
             assert "unrelated" not in file_preview.text
 
             row = file_preview.text.splitlines().index("-newer before")

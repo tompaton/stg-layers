@@ -146,7 +146,9 @@ Headers and wrapped continuations have blank gutters.
 
 Press **f** from the tree or diff preview with a file or hunk selected to open
 **File view**. It combines staged, unstaged, and patch changes to that repository
-path in the current display order. Each hunk is labeled with its source.
+path. Each hunk is labeled with its source. Hunks are sorted by their new-file
+start line, with ties ordered from the oldest patch through staged and unstaged
+changes. Changes without hunks appear at the end.
 The file view is read-only and supports whole-line selection. Press **f** again
 to return to the patch preview.
 

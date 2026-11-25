@@ -374,7 +374,7 @@ class StgLayersApp(App[None]):
         if item is None or item.file_path is None or self._loaded_data is None:
             self._close_file_preview()
             return
-        file_preview.show_file(item.file_path, *self._loaded_data, newest_first=self.newest_first)
+        file_preview.show_file(item.file_path, *self._loaded_data)
         self.query_one("#selection-title", Static).update(f"File: {item.file_path}")
 
     def _close_file_preview(self) -> None:
@@ -572,7 +572,6 @@ class StgLayersApp(App[None]):
                 omitted_patch_statuses=settings.omitted_patch_statuses,
             )
             order = "newest first" if self.newest_first else "oldest first"
-            self._refresh_file_preview()
             self._show_status(f"Showing {order}.")
         if self._config_path is not None:
             try:
