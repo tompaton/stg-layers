@@ -27,6 +27,7 @@ from stg_layers.models import (
     ChangeArea,
     DiffHunk,
     FileChange,
+    FileConflict,
     FileStatus,
     Patch,
     PatchStatus,
@@ -80,8 +81,13 @@ class FixtureRepository:
     def refresh_identity(self) -> None:
         pass
 
-    def has_conflicts(self) -> bool:
-        return self.conflicted
+    def conflicting_files(self) -> tuple[FileConflict, ...]:
+        if not self.conflicted:
+            return ()
+        return (
+            FileConflict("src/conflict.py", "both modified"),
+            FileConflict("other [conflict].txt", "both added"),
+        )
 
     def _file_change(self, path: str, prefix: str, content: str) -> FileChange:
         hunk = DiffHunk(
@@ -532,9 +538,9 @@ class FailingRepository(FixtureRepository):
         self.fail("load")
         return super().load_stack()
 
-    def has_conflicts(self) -> bool:
+    def conflicting_files(self) -> tuple[FileConflict, ...]:
         self.fail("ready")
-        return super().has_conflicts()
+        return super().conflicting_files()
 
     def new_patch_template(self) -> str:
         self.templates += 1
@@ -719,10 +725,10 @@ def test_recovery_failure_keeps_pending_transaction_recoverable(resolution: str)
     class FailedRecoveryRepository(FixtureRepository):
         probe_failed = False
 
-        def has_conflicts(self) -> bool:
+        def conflicting_files(self) -> tuple[FileConflict, ...]:
             if self.probe_failed:
                 raise RepositoryError("conflict check failed")
-            return False
+            return ()
 
         def undo_stack_operation(self) -> None:
             self.probe_failed = True
@@ -2357,6 +2363,10 @@ def test_repository_conflict_locks_actions_until_refresh() -> None:
         app = StgLayersApp(repository)
         async with app.run_test() as pilot:
             await pilot.pause()
+            listing = app.screen.query_one("#conflicting-files").query_one(Static)
+            assert str(listing.render()) == (
+                "both modified: src/conflict.py\nboth added: other [conflict].txt"
+            )
             assert app.screen.query_one("#refresh-conflict")
             await pilot.press("enter")
             await pilot.pause()
@@ -2367,6 +2377,43 @@ def test_repository_conflict_locks_actions_until_refresh() -> None:
             await pilot.pause()
             assert app.screen is app.screen_stack[0]
             assert app._loaded_data is not None
+
+    asyncio.run(run_app())
+
+
+def test_conflict_dialog_polls_for_resolved_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ConflictDialog, "POLL_INTERVAL", 0.02)
+
+    class ResolvingRepository(FixtureRepository):
+        conflicts: tuple[FileConflict, ...] = (
+            FileConflict("one.txt", "both modified"),
+            FileConflict("two.txt", "both added"),
+        )
+
+        def conflicting_files(self) -> tuple[FileConflict, ...]:
+            return self.conflicts
+
+    async def run_app() -> None:
+        repository = ResolvingRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            dialog = app.screen
+            assert isinstance(dialog, ConflictDialog)
+            listing = dialog.query_one("#conflict-listing", Static)
+
+            async def wait_for_listing(expected: str) -> None:
+                async with asyncio.timeout(3):
+                    while str(listing.render()) != expected:
+                        await pilot.pause(0.02)
+
+            repository.conflicts = repository.conflicts[1:]
+            await wait_for_listing("✓ both modified: one.txt\nboth added: two.txt")
+            repository.conflicts = ()
+            await wait_for_listing("✓ both modified: one.txt\n✓ both added: two.txt")
+            assert app.screen is dialog
+            await pilot.click("#refresh-conflict")
+            await pilot.pause()
+            assert app.screen is app.screen_stack[0]
 
     asyncio.run(run_app())
 

@@ -5,7 +5,7 @@ import pytest
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import DiffError, RepositoryError
 from stg_layers.git import Git, parse_diff
-from stg_layers.models import FileChange, FileStatus
+from stg_layers.models import FileChange, FileConflict, FileStatus
 from stg_layers.partial_diff import HunkLineSelection
 
 
@@ -150,6 +150,27 @@ def discard_git(tmp_path: Path) -> Git:
     git.stage_files(("tracked.txt",))
     git.git.run("git", "commit", "-qm", "base")
     return git
+
+
+def test_conflicting_files_reports_git_status_types(discard_git: Git) -> None:
+    git = discard_git
+    assert git.conflicting_files() == ()
+    blob = git.git.rev_parse("HEAD:tracked.txt")
+    conflicts = (
+        ("a [conflict].txt", "1", "both deleted"),
+        ("b conflict.txt", "2", "added by us"),
+        ("c\tconflict.txt", "3", "added by them"),
+        ("d conflict.txt", "12", "deleted by them"),
+        ("e conflict.txt", "13", "deleted by us"),
+        ("f conflict.txt", "23", "both added"),
+        ("g conflict.txt", "123", "both modified"),
+    )
+    git.git.update_index(
+        index_info="".join(
+            f"100644 {blob} {stage}\t{path}\0" for path, stages, _ in conflicts for stage in stages
+        )
+    )
+    assert git.conflicting_files() == tuple(FileConflict(path, kind) for path, _, kind in conflicts)
 
 
 def test_discard_files_preserves_index_and_unselected_files(discard_git: Git) -> None:

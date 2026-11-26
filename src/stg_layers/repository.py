@@ -8,7 +8,7 @@ from stg_layers.change_moves import ChangeMover, ChangeSelection, MoveTarget
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import RepositoryError
 from stg_layers.git import Git, extract_hunk_diff
-from stg_layers.models import FileChange, FileStatus, Patch, PatchStatus
+from stg_layers.models import FileChange, FileConflict, FileStatus, Patch, PatchStatus
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
 from stg_layers.stg import StGit
 
@@ -63,6 +63,9 @@ class StGitRepository:
 
     def has_conflicts(self) -> bool:
         return self.git.has_conflicts()
+
+    def conflicting_files(self) -> tuple[FileConflict, ...]:
+        return self.git.conflicting_files()
 
     def has_local_changes(self) -> bool:
         return self.git.has_local_changes()

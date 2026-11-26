@@ -192,7 +192,9 @@ If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed
 Stack operations preserve staged, unstaged, and untracked changes. A recovery
 stash is removed only after successful restoration; if a stash conflict is
 resolved manually, the stash remains as a backup. Existing unresolved index
-conflicts lock repository operations behind a **Refresh/Quit** dialog.
+conflicts lock repository operations behind a **Refresh/Quit** dialog. While the
+dialog is open, it checks every two seconds and marks resolved files with a green
+tick. Select **Refresh** after resolving the conflicts to return to the stack.
 
 ## Automatic refresh
 

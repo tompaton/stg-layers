@@ -22,6 +22,12 @@ class PatchStatus(StrEnum):
     HIDDEN = "hidden"
 
 
+@dataclass(frozen=True)
+class FileConflict:
+    path: str
+    kind: str
+
+
 class FileStatus(StrEnum):
     ADDED = "added"
     DELETED = "deleted"

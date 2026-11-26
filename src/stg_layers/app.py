@@ -24,7 +24,7 @@ from stg_layers.dialogs import (
 from stg_layers.diff_preview import DiffPreview, DiffTextArea
 from stg_layers.errors import RepositoryError
 from stg_layers.file_preview import FilePreview
-from stg_layers.models import FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.models import FileChange, FileConflict, Patch, PatchStatus, TreeItem
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.settings import ViewSettings
@@ -50,7 +50,7 @@ class StackReader(Protocol):
 
     def refresh_identity(self) -> None: ...
 
-    def has_conflicts(self) -> bool: ...
+    def conflicting_files(self) -> tuple[FileConflict, ...]: ...
 
     def load_stack(self) -> tuple[Patch, ...]: ...
 
@@ -405,13 +405,10 @@ class StgLayersApp(App[None]):
                 await self._show_error(error)
 
         async with self._report_repository_errors(on_error=on_error):
-            if await asyncio.to_thread(self.repository.has_conflicts):
-                self._conflict_locked = True
+            conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
+            if conflicting_files:
                 self._show_status("Merge conflicts detected; repository operations are locked.")
-                await self.push_screen(
-                    ConflictDialog(operation_failed=False),
-                    self._on_repository_conflict_resolution,
-                )
+                await self._show_conflict_dialog(conflicting_files)
                 return
             self._conflict_locked = False
             if not only_if_changed:
@@ -457,13 +454,9 @@ class StgLayersApp(App[None]):
         if self._conflict_locked:
             return False
         async with self._report_repository_errors():
-            conflicted = await asyncio.to_thread(self.repository.has_conflicts)
-            if conflicted:
-                self._conflict_locked = True
-                await self.push_screen(
-                    ConflictDialog(operation_failed=False),
-                    self._on_repository_conflict_resolution,
-                )
+            conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
+            if conflicting_files:
+                await self._show_conflict_dialog(conflicting_files)
                 return False
             self._conflict_locked = False
             return True
@@ -496,32 +489,37 @@ class StgLayersApp(App[None]):
     def _handle_repository_conflict_error(self) -> AbstractAsyncContextManager[None]:
         async def handle_error(error: RepositoryError) -> None:
             try:
-                conflicted = await asyncio.to_thread(self.repository.has_conflicts)
+                conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
             except RepositoryError as conflict_check_error:
                 self._show_status(
                     f"Error: {error}; could not check for conflicts: {conflict_check_error}"
                 )
-                conflicted = False
-            if self.repository.stack_operation_pending:
-                await self._resolve_stack_operation_conflict()
-            elif conflicted:
-                self._conflict_locked = True
-                await self.push_screen(
-                    ConflictDialog(operation_failed=False),
-                    self._on_repository_conflict_resolution,
+                conflicting_files = ()
+            operation_failed = self.repository.stack_operation_pending
+            if operation_failed or conflicting_files:
+                await self._show_conflict_dialog(
+                    conflicting_files, operation_failed=operation_failed
                 )
 
         return self._report_repository_errors(on_error=handle_error)
 
-    async def _resolve_stack_operation_conflict(self) -> None:
+    async def _show_conflict_dialog(
+        self, conflicting_files: tuple[FileConflict, ...], *, operation_failed: bool = False
+    ) -> None:
         self._conflict_locked = True
         await self.push_screen(
             ConflictDialog(
-                operation_failed=True,
-                stash_reference=self.repository.stack_operation_stash_reference,
-                stash_restore_conflict=self.repository.stash_restore_conflict,
+                operation_failed=operation_failed,
+                load_conflicting_files=self.repository.conflicting_files,
+                conflicting_files=conflicting_files,
+                stash_reference=self.repository.stack_operation_stash_reference
+                if operation_failed
+                else None,
+                stash_restore_conflict=operation_failed and self.repository.stash_restore_conflict,
             ),
-            self._on_stack_operation_conflict_resolution,
+            self._on_stack_operation_conflict_resolution
+            if operation_failed
+            else self._on_repository_conflict_resolution,
         )
 
     def _on_stack_operation_conflict_resolution(self, resolution: str | None) -> None:

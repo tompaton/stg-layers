@@ -9,8 +9,18 @@ from unidiff.errors import UnidiffParseError
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import DiffError, RepositoryError
 from stg_layers.git_commands import GitCommands
-from stg_layers.models import DiffHunk, FileChange, FileStatus
+from stg_layers.models import DiffHunk, FileChange, FileConflict, FileStatus
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
+
+_CONFLICT_TYPES = {
+    (1,): "both deleted",
+    (2,): "added by us",
+    (3,): "added by them",
+    (1, 2): "deleted by them",
+    (1, 3): "deleted by us",
+    (2, 3): "both added",
+    (1, 2, 3): "both modified",
+}
 
 
 def decode_git_path(path: str) -> str:
@@ -139,6 +149,17 @@ class Git:
 
     def has_conflicts(self) -> bool:
         return bool(self.git.ls_files(unmerged=True))
+
+    def conflicting_files(self) -> tuple[FileConflict, ...]:
+        stages_by_path: dict[str, list[int]] = {}
+        for entry in self.git.ls_files(unmerged=True).split("\0"):
+            if entry:
+                metadata, path = entry.split("\t", 1)
+                stages_by_path.setdefault(path, []).append(int(metadata.rsplit(" ", 1)[1]))
+        return tuple(
+            FileConflict(path, _CONFLICT_TYPES[tuple(sorted(stages))])
+            for path, stages in stages_by_path.items()
+        )
 
     def has_local_changes(self) -> bool:
         return bool(self._run("git", "status", "--porcelain", "--untracked-files=all", "-z"))

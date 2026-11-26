@@ -1,3 +1,6 @@
+import asyncio
+from collections.abc import Callable
+
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -7,7 +10,8 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, OptionList, RadioButton, RadioSet, Static, TextArea
 
 from stg_layers.change_moves import MoveTarget
-from stg_layers.models import Patch, PatchStatus, TreeItem
+from stg_layers.errors import RepositoryError
+from stg_layers.models import FileConflict, Patch, PatchStatus, TreeItem
 from stg_layers.settings import ViewSettings
 
 
@@ -214,6 +218,7 @@ class DiscardChangesDialog(DeletePatchDialog):
 
 
 class ConflictDialog(ModalScreen[str | None]):
+    POLL_INTERVAL = 2.0
     BINDINGS = [
         Binding("escape", "quit", "Quit", show=False),
         Binding("q", "quit", "Quit", show=False),
@@ -225,6 +230,7 @@ class ConflictDialog(ModalScreen[str | None]):
 
     #conflict-dialog {
         width: 72;
+        max-width: 95%;
         height: auto;
         border: round $error;
         background: $surface;
@@ -236,6 +242,8 @@ class ConflictDialog(ModalScreen[str | None]):
         padding-bottom: 1;
     }
 
+    #conflict-file-list { height: auto; }
+    #conflicting-files { height: auto; max-height: 30vh; margin-bottom: 1; }
     #conflict-actions {
         height: auto;
         align-horizontal: right;
@@ -246,11 +254,16 @@ class ConflictDialog(ModalScreen[str | None]):
         self,
         *,
         operation_failed: bool,
+        load_conflicting_files: Callable[[], tuple[FileConflict, ...]],
+        conflicting_files: tuple[FileConflict, ...] = (),
         stash_reference: str | None = None,
         stash_restore_conflict: bool = False,
     ) -> None:
         super().__init__()
         self.operation_failed = operation_failed
+        self._load_conflicting_files = load_conflicting_files
+        self._conflicting_files = {file.path: file for file in conflicting_files}
+        self._unresolved_paths = set(self._conflicting_files)
         self.stash_reference = stash_reference
         self.stash_restore_conflict = stash_restore_conflict
 
@@ -281,6 +294,12 @@ class ConflictDialog(ModalScreen[str | None]):
         with Vertical(id="conflict-dialog"):
             yield Static("Repository conflict", classes="error")
             yield Static(description, id="conflict-description")
+            file_list = Vertical(id="conflict-file-list")
+            file_list.display = bool(self._conflicting_files)
+            with file_list:
+                yield Static("Conflicting files")
+                with VerticalScroll(id="conflicting-files"):
+                    yield Static(self._conflict_listing(), id="conflict-listing")
             with Horizontal(id="conflict-actions"):
                 if self.operation_failed:
                     yield Button("Undo", id="undo-conflict", variant="warning")
@@ -289,6 +308,32 @@ class ConflictDialog(ModalScreen[str | None]):
 
     def on_mount(self) -> None:
         self.query_one("#refresh-conflict", Button).focus()
+        self.set_interval(self.POLL_INTERVAL, self._poll_conflicts)
+
+    def _conflict_listing(self) -> Text:
+        listing = Text()
+        for path, file in self._conflicting_files.items():
+            if listing:
+                listing.append("\n")
+            if path not in self._unresolved_paths:
+                listing.append("✓ ", style="green")
+            listing.append(f"{file.kind}: {path}")
+        return listing
+
+    async def _poll_conflicts(self) -> None:
+        try:
+            conflicts = await asyncio.to_thread(self._load_conflicting_files)
+        except RepositoryError:
+            return
+        unresolved = {file.path: file for file in conflicts}
+        if unresolved.keys() == self._unresolved_paths and all(
+            self._conflicting_files[path] == file for path, file in unresolved.items()
+        ):
+            return
+        self._conflicting_files.update(unresolved)
+        self._unresolved_paths = set(unresolved)
+        self.query_one("#conflict-file-list", Vertical).display = bool(self._conflicting_files)
+        self.query_one("#conflict-listing", Static).update(self._conflict_listing())
 
     @on(Button.Pressed, "#undo-conflict")
     def undo_reorder(self) -> None:
