@@ -138,28 +138,20 @@ These commands apply when the **tree** is focused.
 | **m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name; edit the combined message and select **Update**. Cancelling the message leaves both patches unchanged. |
 | **Delete** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
 
-### Diff preview
+### Patch preview
 
 The gutter shows old-file and new-file line numbers from each hunk, in that
 order. Additions only have a new number, and removals only have an old number.
 Headers and wrapped continuations have blank gutters.
 
-Press **f** from the tree or diff preview with a file or hunk selected to open
-**File view**. It combines staged, unstaged, and patch changes to that repository
-path. Each hunk is labeled with its source. Hunks are sorted by their new-file
-start line, with ties ordered from the oldest patch through staged and unstaged
-changes. Changes without hunks appear at the end.
-The file view is read-only and supports whole-line selection. Press **f** again
-to return to the patch preview.
-
-These commands apply when the **patch preview** is focused.
 For patch transfers, **s** moves toward older patches and **d** toward newer
 patches, regardless of tree order.
 
 | Key | Selected item | Action |
 | --- | --- | --- |
+| **f** | File or hunk | Open the File preview. |
 | **n / p** | Any | Select the next / previous hunk in displayed tree order, including hunks in collapsed files. Focus stays in the preview. |
-| **Enter** | Unstaged/Staged file or hunk | Stage/Unstage the selection; selecting a file stages/unstages all its hunks. |
+| **Enter** | Unstaged/Staged file or hunk | Stage or unstage the selection. Selecting a file stages or unstages all its hunks. |
 | **m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. The source is excluded from the target list. |
 | **s** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
 | **s** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
@@ -178,6 +170,45 @@ The preview is read-only. Insertions, deletions, and hunk headers are highlighte
 
 Delete and discard confirmations include a diffstat summary of the selected
 patch, files, hunk, or lines. Long summaries can be scrolled.
+
+### File preview
+
+With a file or hunk selected, press **f** from the tree or Patch preview to open
+File view. It combines staged, unstaged, and patch changes to that repository
+path. Each hunk is labeled with its source. Hunks are sorted by their new-file
+start line, with ties ordered from the oldest patch through staged and unstaged
+changes. Changes without hunks appear at the end.
+
+![File view showing overlapping patch hunks with a line-number column for each layer](docs/stg-layers-file-view.png)
+
+The File view gutter starts with the original file's line numbers, followed by
+one column for each layer that changes the path, from oldest to newest. Each
+hunk contributes numbers to its old and new columns using its own ranges. An
+aligned row shows the numbers supplied by all its hunks, with other cells blank.
+Box-drawing guides connect each hunk heading to its layer's column. File view
+checks for overlap in a shared version of the file. Overlapping hunks share a
+block when their matching lines establish a clear order. Each layer is labeled
+once per block, above its original hunk headers. Hunks with ambiguous alignment
+appear separately. When an aligned block shows the same line added and then
+removed on adjacent rows, both rows are greyed out.
+
+File view is read-only. Moving the tree selection to another file keeps it open.
+The selected file's layer has a bold line-number column and bold added and
+removed lines. Selecting a group, directory, patch, or hunk returns to the Patch
+preview.
+
+| Key | Action |
+| --- | --- |
+| **f** | Return to the Patch preview. |
+| **n** | Select the file in the next newer layer. |
+| **p** | Select the file in the next older layer. |
+| **Arrow keys** | Move through the diff. |
+| **Shift+Arrow keys** | Select whole lines. Up/Left moves backward and Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
+| **Page Up / Page Down** | Scroll the preview. The mouse wheel also scrolls. |
+| **Tab / Shift+Tab** | Move focus back to the tree. |
+
+Layer navigation stays in File view, skips layers filtered out of the tree,
+and stops at either end.
 
 ### Conflict recovery
 

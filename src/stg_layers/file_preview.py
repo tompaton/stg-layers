@@ -1,16 +1,299 @@
+from __future__ import annotations
+
+from bisect import bisect_right
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
+from itertools import groupby, pairwise
 from operator import itemgetter
 
+from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
+from textual.strip import Strip
 
-from stg_layers.diff_preview import DiffTextArea
-from stg_layers.models import FileChange, Patch
+from stg_layers.diff_preview import DiffTextArea, diff_line_numbers
+from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch
+
+
+class _LineMap:
+    """Translate existing lines across one change in either direction."""
+
+    def __init__(self, file: FileChange, *, reverse: bool = False) -> None:
+        self._lines: dict[int, int | None] = {}
+        self._offsets: list[tuple[int, int]] = []
+        self._has_both_versions = file.status not in (
+            FileStatus.ADDED,
+            FileStatus.DELETED,
+            FileStatus.BINARY,
+        )
+        for hunk in file.hunks:
+            for old, new in diff_line_numbers(hunk.diff_text).values():
+                source, target = (new, old) if reverse else (old, new)
+                if source is not None:
+                    self._lines[source] = target
+            # An empty range names the line before the change, rather than its first line.
+            old_after = hunk.source_start + max(hunk.source_length, 1)
+            new_after = hunk.target_start + max(hunk.target_length, 1)
+            source_after, target_after = (
+                (new_after, old_after) if reverse else (old_after, new_after)
+            )
+            self._offsets.append((source_after, target_after - source_after))
+        self._offsets.sort(key=itemgetter(0))
+
+    def translate(self, line: int | None) -> int | None:
+        if line is None or not self._has_both_versions:
+            return None
+        if line in self._lines:
+            return self._lines[line]
+        index = bisect_right(self._offsets, line, key=itemgetter(0))
+        offset = self._offsets[index - 1][1] if index else 0
+        return line + offset
+
+
+def _project_lines(
+    layer: int,
+    old: int | None,
+    new: int | None,
+    forwards: list[_LineMap],
+    backwards: list[_LineMap],
+) -> tuple[int | None, ...]:
+    earlier = [old]
+    for index in range(layer - 1, -1, -1):
+        earlier.append(backwards[index].translate(earlier[-1]))
+    later = [new]
+    for index in range(layer + 1, len(forwards)):
+        later.append(forwards[index].translate(later[-1]))
+    return (*reversed(earlier), *later)
+
+
+@dataclass(frozen=True)
+class _HunkRow:
+    text: str
+    numbers: tuple[int | None, ...]
+    projected_numbers: tuple[int | None, ...]
+    layer: int = 0
+
+    @property
+    def anchor(self) -> tuple[str, tuple[int | None, ...]]:
+        return self.text[1:], self.projected_numbers
+
+    @property
+    def is_context(self) -> bool:
+        return self.text.startswith(" ")
+
+    def aligned_with(self, other: _HunkRow) -> tuple[_HunkRow, ...]:
+        if not (self.is_context or other.is_context):
+            # A line introduced in one layer and removed in another anchors both edits.
+            return (self, other) if self.text.startswith("+") else (other, self)
+
+        # Matching anchors ensure the two rows agree wherever both supply a number.
+        numbers = tuple(
+            left if left is not None else right
+            for left, right in zip(self.numbers, other.numbers, strict=True)
+        )
+        source = other if self.is_context else self
+        return (replace(source, numbers=numbers),)
+
+
+@dataclass
+class _HunkBlock:
+    headings: list[tuple[int, str, str]]
+    rows: list[_HunkRow]
+    start_line: int
+    ranges: dict[int, tuple[int, int]] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.ranges = {}
+        for row in self.rows:
+            for column, number in enumerate(row.projected_numbers):
+                if number is not None:
+                    start, end = self.ranges.get(column, (number, number))
+                    self.ranges[column] = min(start, number), max(end, number)
+
+    def overlaps(self, other: _HunkBlock) -> bool:
+        for column, (start, end) in self.ranges.items():
+            if column in other.ranges:
+                other_start, other_end = other.ranges[column]
+                if start <= other_end and other_start <= end:
+                    return True
+        return False
+
+    def header_rows(self) -> Iterator[tuple[str, tuple[int, ...], bool]]:
+        columns: list[int] = []
+        for (column, label), hunks in groupby(
+            sorted(self.headings, key=itemgetter(0)), key=itemgetter(0, 1)
+        ):
+            columns.append(column)
+            active_columns = tuple(columns)
+            yield label, active_columns, True
+            for _, _, header in hunks:
+                yield header, active_columns, False
+
+    def temporary_rows(self, start_row: int) -> Iterator[int]:
+        for index, (added, removed) in enumerate(pairwise(self.rows), start_row):
+            if (
+                added.text.startswith("+")
+                and removed.text.startswith("-")
+                and added.anchor == removed.anchor
+            ):
+                yield index
+                yield index + 1
+
+
+def _anchor_groups(rows: list[_HunkRow]) -> list[tuple[_HunkRow, ...]] | None:
+    groups = [tuple(group) for _, group in groupby(rows, key=lambda row: row.anchor)]
+    for group in groups:
+        if len(group) > 1 and tuple(row.text[0] for row in group) != ("+", "-"):
+            return None
+    if len({group[0].anchor for group in groups}) != len(groups):
+        return None
+    return groups
+
+
+def _can_align(first: tuple[_HunkRow, ...], second: tuple[_HunkRow, ...]) -> bool:
+    left, right = first[0], second[0]
+    if len(first) > 1 or len(second) > 1:
+        return left.is_context or right.is_context
+    return left.is_context or right.is_context or left.text[0] != right.text[0]
+
+
+def _compare_rows(first: _HunkRow, second: _HunkRow) -> int:
+    orders = {
+        (left > right) - (left < right)
+        for left, right in zip(first.projected_numbers, second.projected_numbers, strict=True)
+        if left is not None and right is not None
+    }
+    if orders:
+        return orders.pop() if len(orders) == 1 else 0
+    if first.is_context or second.is_context:
+        return 0
+    # Edits on different versions can share a gap without sharing a line coordinate.
+    return (first.layer > second.layer) - (first.layer < second.layer)
+
+
+def _align_gap(first: list[_HunkRow], second: list[_HunkRow]) -> list[_HunkRow] | None:
+    aligned = []
+    left = right = 0
+    while left < len(first) and right < len(second):
+        order = _compare_rows(first[left], second[right])
+        if order < 0:
+            aligned.append(first[left])
+            left += 1
+        elif order > 0:
+            aligned.append(second[right])
+            right += 1
+        else:
+            return None
+    aligned.extend(first[left:])
+    aligned.extend(second[right:])
+    return aligned
+
+
+def _align_rows(first: list[_HunkRow], second: list[_HunkRow]) -> list[_HunkRow] | None:
+    """Merge hunks when matching rows give an unambiguous ordering."""
+    if any(not row.numbers for row in (*first, *second)):
+        return None
+    first_groups = _anchor_groups(first)
+    second_groups = _anchor_groups(second)
+    if first_groups is None or second_groups is None:
+        return None
+    first_indices = {group[0].anchor: index for index, group in enumerate(first_groups)}
+    anchors = [
+        (first_index, second_index)
+        for second_index, group in enumerate(second_groups)
+        if (first_index := first_indices.get(group[0].anchor)) is not None
+        and _can_align(first_groups[first_index], group)
+    ]
+    if not anchors:
+        return None
+
+    aligned = []
+    first_start = second_start = 0
+    for first_index, second_index in (*anchors, (len(first_groups), len(second_groups))):
+        if first_index < first_start:
+            return None
+        gap = _align_gap(
+            [row for group in first_groups[first_start:first_index] for row in group],
+            [row for group in second_groups[second_start:second_index] for row in group],
+        )
+        if gap is None:
+            return None
+        aligned.extend(gap)
+        if first_index < len(first_groups):
+            left, *left_tail = first_groups[first_index]
+            right, *right_tail = second_groups[second_index]
+            aligned.extend(left.aligned_with(right))
+            aligned.extend(left_tail)
+            aligned.extend(right_tail)
+        first_start, second_start = first_index + 1, second_index + 1
+    return aligned
+
+
+def _insert_hunk_block(blocks: list[_HunkBlock], incoming: _HunkBlock) -> list[_HunkBlock]:
+    separate = blocks.copy()
+    index = 0
+    while index < len(separate):
+        block = separate[index]
+        rows = _align_rows(block.rows, incoming.rows) if block.overlaps(incoming) else None
+        if rows is None:
+            index += 1
+            continue
+        incoming = _HunkBlock(
+            block.headings + incoming.headings,
+            rows,
+            min(block.start_line, incoming.start_line),
+        )
+        del separate[index]
+        # The combined block may now overlap or align with one we already tried.
+        index = 0
+    separate.append(incoming)
+    return separate
+
+
+def _align_hunks(
+    hunks: list[tuple[int, str, DiffHunk]], forwards: list[_LineMap], backwards: list[_LineMap]
+) -> list[_HunkBlock]:
+    blocks: list[_HunkBlock] = []
+    # Align in layer order so intermediate changes can connect older and newer hunks.
+    for layer, label, hunk in hunks:
+        header, *body = hunk.diff_text.splitlines()
+        hunk_numbers = diff_line_numbers(hunk.diff_text)
+        rows = []
+        for row, line in enumerate(body, 1):
+            if row not in hunk_numbers:
+                rows.append(_HunkRow(line, (), ()))
+                continue
+            old, new = hunk_numbers[row]
+            projected = _project_lines(layer, old, new, forwards, backwards)
+            numbers = (None,) * layer + (old, new) + (None,) * (len(forwards) - layer - 1)
+            rows.append(_HunkRow(line, numbers, projected, layer))
+        heading = layer + 1, label, header
+        blocks = _insert_hunk_block(blocks, _HunkBlock([heading], rows, hunk.target_start))
+    return sorted(blocks, key=lambda block: block.start_line)
 
 
 class FilePreview(DiffTextArea):
     """Read-only changes to one path across patches and local changes."""
 
-    BINDINGS = [Binding("f", "toggle_file_view", "Patch view", priority=True)]
+    BINDINGS = [
+        Binding("f", "toggle_file_view", "Patch view", priority=True),
+        Binding("n", "move_file_layer(True)", "Newer layer", priority=True),
+        Binding("p", "move_file_layer(False)", "Older layer", priority=True),
+    ]
+    _header_guides: dict[int, tuple[tuple[int, ...], bool]] | None = None
+    _temporary_rows: frozenset[int] = frozenset()
+    _edited_rows: dict[int, int] | None = None
+    _selected_column: int | None = None
+
+    async def action_move_file_layer(self, newer: bool) -> None:
+        await self.app.run_action(f"move_file_layer({newer})")
+
+    def load_text(self, text: str) -> None:
+        self._header_guides = None
+        self._temporary_rows = frozenset()
+        self._edited_rows = None
+        self._selected_column = None
+        super().load_text(text)
 
     def show_file(
         self,
@@ -18,37 +301,142 @@ class FilePreview(DiffTextArea):
         patches: tuple[Patch, ...],
         staged: tuple[FileChange, ...],
         unstaged: tuple[FileChange, ...],
+        *,
+        selected_patch: str | None = None,
+        selected_area: ChangeArea | None = None,
     ) -> None:
         layers = [
             *((f"Patch: {patch.name}", patch.files) for patch in patches),
             ("Staged changes", staged),
             ("Unstaged changes", unstaged),
         ]
-        hunks: list[tuple[int, str]] = []
+        changes = [(label, file) for label, files in layers for file in files if file.path == path]
+        selected_label = f"Patch: {selected_patch}" if selected_patch is not None else None
+        if selected_area is not None:
+            selected_label = f"{selected_area.capitalize()} changes"
+        selected_column = next(
+            (column for column, (label, _) in enumerate(changes, 1) if label == selected_label),
+            None,
+        )
+        forwards = [_LineMap(file) for _, file in changes]
+        backwards = [_LineMap(file, reverse=True) for _, file in changes]
+        hunks: list[tuple[int, str, DiffHunk]] = []
         metadata_sections = []
-        for layer, files in layers:
-            for file in files:
-                if file.path != path:
-                    continue
-                header = f"{layer}\n"
-                if file.hunks:
-                    hunks.extend(
-                        (hunk.target_start, header + hunk.diff_text.rstrip("\n"))
-                        for hunk in file.hunks
+        for layer, (label, file) in enumerate(changes):
+            if file.hunks:
+                hunks.extend((layer, label, hunk) for hunk in file.hunks)
+            else:
+                metadata_sections.append(
+                    (
+                        layer,
+                        f"{label}\n" + (file.diff_text.rstrip("\n") or "No text diff available."),
                     )
-                else:
-                    metadata_sections.append(
-                        header + (file.diff_text.rstrip("\n") or "No text diff available.")
-                    )
-        # The stable sort preserves oldest-to-newest layer order for ties.
-        sections = [section for _, section in sorted(hunks, key=itemgetter(0))]
-        sections.extend(metadata_sections)
-        text = "\n\n".join(sections) or "No changes to this file."
-        if text != self.text:
-            self.load_text(text)
+                )
+
+        self._show_blocks(
+            _align_hunks(hunks, forwards, backwards),
+            metadata_sections,
+            columns=len(changes) + 1,
+            selected_column=selected_column,
+        )
+
+    def _show_blocks(
+        self,
+        blocks: list[_HunkBlock],
+        metadata_sections: list[tuple[int, str]],
+        *,
+        columns: int,
+        selected_column: int | None,
+    ) -> None:
+        selection_changed = selected_column != self._selected_column
+        self._selected_column = selected_column
+        lines: list[str] = []
+        numbers: dict[int, tuple[int | None, ...]] = {}
+        header_guides: dict[int, tuple[tuple[int, ...], bool]] = {}
+        temporary_rows: set[int] = set()
+        edited_rows: dict[int, int] = {}
+        for block in blocks:
+            for label, active_columns, is_heading in block.header_rows():
+                header_guides[len(lines)] = (active_columns, is_heading)
+                lines.append(label)
+            temporary_rows.update(block.temporary_rows(len(lines)))
+            edited_rows.update(
+                (index, row.layer + 1)
+                for index, row in enumerate(block.rows, len(lines))
+                if row.numbers and row.text.startswith(("+", "-"))
+            )
+            for row in block.rows:
+                if row.numbers:
+                    numbers[len(lines)] = row.numbers
+                lines.append(row.text)
+            lines.append("")
+
+        for layer, section in metadata_sections:
+            header_guides[len(lines)] = ((layer + 1,), True)
+            header_guides[len(lines) + 1] = ((layer + 1,), False)
+            lines.extend(section.splitlines())
+            lines.append("")
+        text = "\n".join(lines[:-1]) or "No changes to this file."
+        if (
+            text != self.text
+            or numbers != self._diff_numbers
+            or columns != self._number_columns
+            or header_guides != self._header_guides
+            or temporary_rows != self._temporary_rows
+            or edited_rows != self._edited_rows
+        ):
+            self._header_guides = header_guides
+            self._temporary_rows = frozenset(temporary_rows)
+            self._edited_rows = edited_rows
+            self._load_numbered_text(text, numbers, columns=columns)
+        elif selection_changed:
+            self._line_cache.clear()
+            self.refresh()
+
+    def _render_gutter(self, row: int, *, continuation: bool, style: Style | None) -> Strip:
+        gutter = super()._render_gutter(row, continuation=continuation, style=style)
+        if self._selected_column is None:
+            return gutter
+        stride = self._number_width + 1
+        offset = self.gutter_width - (self._number_columns * stride + 1)
+        start = offset + self._selected_column * stride
+        end = start + self._number_width
+        return Strip.join(
+            [
+                gutter.crop(0, start),
+                gutter.crop(start, end).apply_style(Style(bold=True)),
+                gutter.crop(end),
+            ]
+        )
+
+    def _gutter_text(self, row: int, *, continuation: bool) -> str:
+        guide = self._header_guides.get(row) if self._header_guides is not None else None
+        if guide is None:
+            return super()._gutter_text(row, continuation=continuation)
+        columns, is_heading = guide
+        stride = self._number_width + 1
+        width = self._number_columns * stride + 1
+        gutter = [" "] * width
+        for column in columns:
+            gutter[(column + 1) * stride - 2] = "│"
+        if is_heading and not continuation:
+            anchor = (columns[-1] + 1) * stride - 2
+            gutter[anchor:-1] = "╭" + "─" * (width - anchor - 2)
+        return "".join(gutter)
 
     def get_line(self, line_index: int) -> Text:
         line = super().get_line(line_index)
-        if line.plain.startswith("Patch: ") or line.plain in ("Staged changes", "Unstaged changes"):
+        if line_index in self._temporary_rows:
+            line.stylize("#7f848e")
+        elif line.plain.startswith("Patch: ") or line.plain in (
+            "Staged changes",
+            "Unstaged changes",
+        ):
             line.stylize("bold cyan")
+        if (
+            self._selected_column is not None
+            and self._edited_rows is not None
+            and self._edited_rows.get(line_index) == self._selected_column
+        ):
+            line.stylize("bold")
         return line

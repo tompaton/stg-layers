@@ -1,4 +1,5 @@
 import re
+from collections.abc import Mapping
 
 from rich.segment import Segment
 from rich.style import Style
@@ -27,8 +28,8 @@ _DIFF_LINE_STYLES = (
 _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
-def _diff_line_numbers(text: str) -> dict[int, tuple[str, str]]:
-    numbers: dict[int, tuple[str, str]] = {}
+def diff_line_numbers(text: str) -> dict[int, tuple[int | None, int | None]]:
+    numbers: dict[int, tuple[int | None, int | None]] = {}
     old = new = old_end = new_end = 0
     for row, line in enumerate(text.splitlines()):
         if header := _HUNK_HEADER.match(line):
@@ -39,7 +40,7 @@ def _diff_line_numbers(text: str) -> dict[int, tuple[str, str]]:
             has_old = old < old_end and not line.startswith("+")
             has_new = new < new_end and not line.startswith("-")
             if has_old or has_new:
-                numbers[row] = (str(old) if has_old else "", str(new) if has_new else "")
+                numbers[row] = (old if has_old else None, new if has_new else None)
                 old += has_old
                 new += has_new
     return numbers
@@ -55,7 +56,8 @@ class DiffTextArea(TextArea):
     def __init__(
         self, *, id: str | None = None, soft_wrap: bool = False, show_line_numbers: bool = True
     ) -> None:
-        self._diff_numbers: dict[int, tuple[str, str]] = {}
+        self._diff_numbers: Mapping[int, tuple[int | None, ...]] = {}
+        self._number_columns = 2
         self._number_width = 1
         super().__init__(
             "",
@@ -68,9 +70,15 @@ class DiffTextArea(TextArea):
         )
 
     def load_text(self, text: str) -> None:
-        self._diff_numbers = _diff_line_numbers(text)
+        self._load_numbered_text(text, diff_line_numbers(text), columns=2)
+
+    def _load_numbered_text(
+        self, text: str, numbers: Mapping[int, tuple[int | None, ...]], *, columns: int
+    ) -> None:
+        self._diff_numbers = numbers
+        self._number_columns = columns
         self._number_width = max(
-            (len(number) for pair in self._diff_numbers.values() for number in pair),
+            (len(str(number)) for row in numbers.values() for number in row if number is not None),
             default=1,
         )
         super().load_text(text)
@@ -79,7 +87,7 @@ class DiffTextArea(TextArea):
     def gutter_width(self) -> int:
         if not self.show_line_numbers:
             return 0
-        return max(2 * self._number_width + 3, super().gutter_width)
+        return max(self._number_columns * (self._number_width + 1) + 1, super().gutter_width)
 
     def _render_line(self, y: int) -> Strip:
         # Retain TextArea's wrapped text, selection, and gutter style.
@@ -88,11 +96,21 @@ class DiffTextArea(TextArea):
         if not self.show_line_numbers or visual_row >= self.wrapped_document.height:
             return strip
         row, column = self.wrapped_document.offset_to_location(Offset(0, visual_row))
-        old, new = self._diff_numbers.get(row, ("", "")) if column == 0 else ("", "")
-        width = self._number_width
-        gutter = f"{old:>{width}} {new:>{width}}  ".rjust(self.gutter_width)
-        gutter_style = next(iter(strip)).style
-        return Strip.join([Strip([Segment(gutter, gutter_style)]), strip.crop(self.gutter_width)])
+        gutter = self._render_gutter(row, continuation=column != 0, style=next(iter(strip)).style)
+        return Strip.join([gutter, strip.crop(self.gutter_width)])
+
+    def _render_gutter(self, row: int, *, continuation: bool, style: Style | None) -> Strip:
+        gutter = self._gutter_text(row, continuation=continuation).rjust(self.gutter_width)
+        return Strip([Segment(gutter, style)])
+
+    def _gutter_text(self, row: int, *, continuation: bool) -> str:
+        numbers = () if continuation else self._diff_numbers.get(row, ())
+        return (
+            " ".join(
+                f"{'' if number is None else number!s:>{self._number_width}}" for number in numbers
+            )
+            + "  "
+        )
 
     def get_line(self, line_index: int) -> Text:
         line = super().get_line(line_index)
@@ -200,11 +218,5 @@ class DiffPreview(DiffTextArea):
             (node for node in candidates if node.data is not None and node.data.is_hunk),
             None,
         )
-        if selected is None:
-            return
-        ancestor = selected.parent
-        while ancestor is not None:
-            ancestor.expand()
-            ancestor = ancestor.parent
-        # Rebuild the visible tree before moving to a previously collapsed hunk.
-        self.call_after_refresh(tree.restore_selection, selected)
+        if selected is not None:
+            tree.reveal_selection(selected)

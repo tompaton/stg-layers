@@ -129,6 +129,13 @@ class LayerTree(Tree[TreeItem]):
                 expanded_node.collapse()
         self.call_after_refresh(self.restore_selection, node)
 
+    def reveal_selection(self, node: TreeNode[TreeItem]) -> None:
+        ancestor = node.parent
+        while ancestor is not None:
+            ancestor.expand()
+            ancestor = ancestor.parent
+        self.call_after_refresh(self.restore_selection, node)
+
     def restore_selection(self, node: TreeNode[TreeItem]) -> None:
         ancestor = node.parent
         while ancestor is not None:

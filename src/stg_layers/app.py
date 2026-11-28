@@ -324,17 +324,23 @@ class StgLayersApp(App[None]):
         self._show_tree_item(event.node.data)
 
     def _show_tree_item(self, item: TreeItem | None) -> None:
-        if item is None or item == self._shown_item:
+        if item == self._shown_item:
+            return
+        preview = self.query_one("#diff-view", TextArea)
+        if item is None:
+            if not preview.display:
+                self._close_file_preview()
             return
         same_selection = (
             self._shown_item is not None and item.selection_key == self._shown_item.selection_key
         )
         self._shown_item = item
-        preview = self.query_one("#diff-view", TextArea)
         if preview.display:
             self.query_one("#selection-title", Static).update(item.title)
-        else:
+        elif item.is_file or same_selection:
             self._refresh_file_preview()
+        else:
+            self._close_file_preview()
         scroll = preview.scroll_offset
         selection = preview.selection
         preview.load_text(item.diff_text or "No text diff available.")
@@ -366,6 +372,33 @@ class StgLayersApp(App[None]):
         self._refresh_file_preview()
         file_preview.focus()
 
+    def action_move_file_layer(self, newer: bool) -> None:
+        if not self.query_one("#file-view", FilePreview).display:
+            return
+        tree = self.query_one("#patch-tree", LayerTree)
+        current = tree.cursor_node
+        item = current.data if current is not None else None
+        if item is None or item.file_path is None:
+            return
+        file_nodes = [
+            node
+            for node in walk_nodes(tree.root)
+            if node.data is not None and node.data.is_file and node.data.file_path == item.file_path
+        ]
+        index = next(
+            (
+                index
+                for index, node in enumerate(file_nodes)
+                if node.data is not None and node.data.same_context_as(item)
+            ),
+            None,
+        )
+        if index is None:
+            return
+        target = index + (-1 if newer == self.newest_first else 1)
+        if 0 <= target < len(file_nodes):
+            tree.reveal_selection(file_nodes[target])
+
     def _refresh_file_preview(self) -> None:
         file_preview = self.query_one("#file-view", FilePreview)
         if not file_preview.display:
@@ -374,7 +407,12 @@ class StgLayersApp(App[None]):
         if item is None or item.file_path is None or self._loaded_data is None:
             self._close_file_preview()
             return
-        file_preview.show_file(item.file_path, *self._loaded_data)
+        file_preview.show_file(
+            item.file_path,
+            *self._loaded_data,
+            selected_patch=item.patch_name,
+            selected_area=item.change_area,
+        )
         self.query_one("#selection-title", Static).update(f"File: {item.file_path}")
 
     def _close_file_preview(self) -> None:

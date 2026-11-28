@@ -22,7 +22,8 @@ from stg_layers.dialogs import (
     ViewSettingsDialog,
 )
 from stg_layers.errors import RepositoryError
-from stg_layers.git import Git
+from stg_layers.file_preview import FilePreview, _align_rows, _HunkRow
+from stg_layers.git import Git, parse_diff
 from stg_layers.models import (
     ChangeArea,
     DiffHunk,
@@ -1471,7 +1472,7 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             file_preview.move_cursor((row, 0))
             await pilot.press("shift+down")
             assert file_preview.selected_text == "-newer before\n+newer after"
-            await pilot.press("n", "p", "s", "d", "m", "delete", "enter")
+            await pilot.press("s", "d", "m", "delete", "enter")
             assert not repository.actions
             assert not repository.discarded_hunks
             assert tree.cursor_node is node
@@ -1481,6 +1482,351 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             assert patch_preview.has_focus and not file_preview.display
             assert patch_preview.text == patch_text
             assert tree.cursor_node is node
+
+    asyncio.run(run_app())
+
+
+def test_file_view_follows_files_and_closes_for_other_tree_levels() -> None:
+    class FileViewRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            return (
+                Patch(
+                    "older", PatchStatus.APPLIED, "", (self._file_change("src/shared", "a", "b"),)
+                ),
+                Patch(
+                    "current",
+                    PatchStatus.CURRENT,
+                    "",
+                    (
+                        self._file_change("src/shared", "b", "c"),
+                        self._file_change("src/other", "d", "e"),
+                    ),
+                ),
+            )
+
+    async def run_app() -> None:
+        app = StgLayersApp(FileViewRepository())
+        async with app.run_test() as pilot:
+            tree = app.query_one("#patch-tree", Tree)
+            file_preview = app.query_one("#file-view", FilePreview)
+            patch_preview = app.query_one("#diff-view", TextArea)
+            nodes = walk_nodes(tree.root)
+            older = next(
+                node
+                for node in nodes
+                if node.data and node.data.is_file and node.data.patch_name == "older"
+            )
+            current = next(
+                node
+                for node in nodes
+                if node.data
+                and node.data.is_file
+                and node.data.patch_name == "current"
+                and node.data.file_path == "src/shared"
+            )
+            other = next(
+                node
+                for node in nodes
+                if node.data and node.data.is_file and node.data.file_path == "src/other"
+            )
+            tree.focus()
+            tree.move_cursor(older)
+            await pilot.press("f")
+            assert file_preview.display
+            shared_text = file_preview.text
+            older_addition = shared_text.splitlines().index("+b")
+            current_addition = shared_text.splitlines().index("+c")
+            assert str(file_preview.get_line(older_addition).spans[-1].style) == "bold"
+            assert str(file_preview.get_line(current_addition).spans[-1].style) == "#98c379"
+
+            def bold_gutter_number(row: int, column_offset: int) -> bool:
+                segment = next(
+                    iter(file_preview.render_line(row).crop(column_offset, column_offset + 1))
+                )
+                assert segment.text.isdecimal()
+                return bool(segment.style and segment.style.bold)
+
+            assert bold_gutter_number(older_addition, 2)
+            assert not bold_gutter_number(current_addition, 4)
+            tree.focus()
+            tree.move_cursor(current)
+            await pilot.pause()
+            assert file_preview.display and file_preview.text == shared_text
+            assert str(file_preview.get_line(older_addition).spans[-1].style) == "#7f848e"
+            assert str(file_preview.get_line(current_addition).spans[-1].style) == "bold"
+            assert not bold_gutter_number(older_addition, 2)
+            assert bold_gutter_number(current_addition, 4)
+            tree.move_cursor(other)
+            await pilot.pause()
+            assert file_preview.display and file_preview.text != shared_text
+
+            other.expand()
+            await pilot.pause()
+            group = tree.root.children[0]
+            directory = other.parent
+            assert directory is not None
+            for node in (other.children[0], directory, group):
+                tree.move_cursor(node)
+                await pilot.pause()
+                assert patch_preview.display and not file_preview.display
+                assert node.data is not None
+                assert patch_preview.text == (node.data.diff_text or "No text diff available.")
+                tree.move_cursor(other)
+                await pilot.press("f")
+                assert file_preview.display
+                tree.focus()
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("newest_first", [True, False])
+def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first: bool) -> None:
+    path = "src/shared"
+
+    class FileViewRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            return (
+                Patch("older", PatchStatus.APPLIED, "", (self._file_change(path, "zero", "one"),)),
+                Patch(
+                    "unrelated",
+                    PatchStatus.APPLIED,
+                    "",
+                    (self._file_change("different", "before", "after"),),
+                ),
+                Patch("current", PatchStatus.CURRENT, "", (self._file_change(path, "one", "two"),)),
+            )
+
+        def load_staged_changes(self) -> tuple[FileChange, ...]:
+            return (self._file_change(path, "two", "three"),)
+
+        def load_unstaged_changes(self) -> tuple[FileChange, ...]:
+            return (self._file_change(path, "three", "four"),)
+
+    async def run_app() -> None:
+        app = StgLayersApp(FileViewRepository())
+        async with app.run_test() as pilot:
+            tree = app.query_one("#patch-tree", Tree)
+            tree.focus()
+            if not newest_first:
+                await set_display_order(pilot)
+            files = {
+                node.data.patch_name or node.data.change_area: node
+                for node in walk_nodes(tree.root)
+                if node.data and node.data.is_file and node.data.file_path == path
+            }
+            older = files["older"]
+            current = files["current"]
+            tree.move_cursor(older)
+            await pilot.press("f")
+            preview = app.query_one("#file-view", FilePreview)
+            assert current.parent is not None
+            current.parent.collapse()
+            await pilot.press("p")
+            assert tree.cursor_node is older
+
+            for layer, addition in (
+                ("current", "+two"),
+                ("staged", "+three"),
+                ("unstaged", "+four"),
+            ):
+                await pilot.press("n")
+                assert tree.cursor_node is files[layer]
+                assert preview.has_focus
+                row = preview.text.splitlines().index(addition)
+                assert str(preview.get_line(row).spans[-1].style) == "bold"
+
+            await pilot.press("n")
+            assert tree.cursor_node is files["unstaged"]
+            for layer in ("staged", "current", "older", "older"):
+                await pilot.press("p")
+                assert tree.cursor_node is files[layer]
+                assert preview.has_focus
+
+    asyncio.run(run_app())
+
+
+def test_file_view_extends_aligned_block_with_an_add_remove_pair() -> None:
+    temporary_numbers = (None, 2, None, None)
+    shared_numbers = (3, 4, 3, 3)
+    first = [
+        _HunkRow("+temporary", temporary_numbers, temporary_numbers),
+        _HunkRow("-temporary", temporary_numbers, temporary_numbers),
+        _HunkRow(" shared", (3, 4, 3, None), shared_numbers),
+    ]
+    second = [
+        _HunkRow(" shared", (None, None, 3, 3), shared_numbers),
+        _HunkRow("+new", (None, None, None, 4), (None, None, None, 4)),
+    ]
+    assert _align_rows(first, second) == [
+        *first[:2],
+        _HunkRow(" shared", shared_numbers, shared_numbers),
+        second[1],
+    ]
+
+
+def test_file_view_aligns_edits_from_different_layers_between_shared_rows() -> None:
+    before = _HunkRow(" before", (1, 1, 1), (1, 1, 1))
+    after = _HunkRow(" after", (3, 2, 3), (3, 2, 3))
+    removed = _HunkRow("-old", (2, None, None), (2, None, None), layer=0)
+    added = _HunkRow("+new", (None, None, 2), (None, None, 2), layer=1)
+
+    first = [before, removed, after]
+    second = [before, added, after]
+    assert _align_rows(first, second) == [before, removed, added, after]
+    assert _align_rows(second, first) == [before, removed, added, after]
+
+
+def test_file_view_aligns_through_an_intermediate_patch_before_sorting() -> None:
+    path = "file"
+
+    def changes(diff: str) -> tuple[FileChange, ...]:
+        return parse_diff("file view test", diff)
+
+    preview = FilePreview()
+    preview.show_file(
+        path,
+        (
+            Patch(
+                "create",
+                PatchStatus.APPLIED,
+                "",
+                changes(
+                    "diff --git a/file b/file\n--- /dev/null\n+++ b/file\n"
+                    "@@ -0,0 +1,4 @@\n+one\n+two\n+old doc\n+four\n"
+                ),
+            ),
+            Patch(
+                "edit",
+                PatchStatus.APPLIED,
+                "",
+                changes(
+                    "diff --git a/file b/file\n--- a/file\n+++ b/file\n"
+                    "@@ -2,3 +2,3 @@\n two\n-old doc\n+new doc\n four\n"
+                ),
+            ),
+            Patch(
+                "prepend",
+                PatchStatus.CURRENT,
+                "",
+                changes(
+                    "diff --git a/file b/file\n--- a/file\n+++ b/file\n"
+                    "@@ -1,4 +1,5 @@\n+bootstrap\n one\n two\n new doc\n four\n"
+                ),
+            ),
+        ),
+        (),
+        (),
+    )
+
+    assert len(preview.text.split("\n\n")) == 1
+    assert [row for row in preview.text.splitlines() if row.startswith("Patch: ")] == [
+        "Patch: create",
+        "Patch: edit",
+        "Patch: prepend",
+    ]
+    assert "+bootstrap\n+one\n+two\n+old doc\n-old doc\n+new doc\n+four" in preview.text
+
+
+def test_file_view_aligns_hunks_and_shows_only_their_line_numbers() -> None:
+    def changes(diff: str) -> tuple[FileChange, ...]:
+        return parse_diff(
+            "file view test", "diff --git a/file b/file\n--- a/file\n+++ b/file\n" + diff
+        )
+
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            preview = app.query_one("#file-view", FilePreview)
+            preview.display = True
+            app.query_one("#diff-view", TextArea).display = False
+            preview.show_file(
+                "file",
+                (
+                    Patch(
+                        "insert",
+                        PatchStatus.APPLIED,
+                        "",
+                        changes("@@ -1,0 +2 @@\n+inserted\n"),
+                    ),
+                    Patch(
+                        "replace",
+                        PatchStatus.CURRENT,
+                        "",
+                        changes(
+                            "@@ -1,6 +1,6 @@\n original-one\n inserted\n"
+                            "-original-two\n+replacement\n"
+                            " original-three\n original-four\n original-five\n"
+                        ),
+                    ),
+                ),
+                changes(
+                    "@@ -3 +2,0 @@\n-replacement\n"
+                    "@@ -5,2 +4,2 @@ a long hunk header that wraps in the preview"
+                    "\n original-four\n-original-five\n+staged-five\n"
+                ),
+                (),
+            )
+            await pilot.pause()
+            first_block = preview.text.split("\n\n")[0]
+            assert "Patch: insert" in first_block
+            assert "Patch: replace" in first_block
+            assert first_block.splitlines().count("+inserted") == 1
+            assert " inserted" not in first_block.splitlines()
+            assert first_block.splitlines().count("Staged changes") == 1
+            headers = first_block.splitlines()
+            staged_header = headers.index("Staged changes")
+            assert all(
+                line.startswith("@@") for line in headers[staged_header + 1 : staged_header + 3]
+            )
+            assert "+replacement\n-replacement" in first_block
+            expected = {
+                " original-one": (None, 1, 1, None),
+                "+inserted": (None, 2, 2, None),
+                "-original-two": (None, 3, None, None),
+                "+replacement": (None, None, 3, None),
+                "-replacement": (None, None, 3, None),
+                " original-three": (None, 4, 4, None),
+                " original-four": (None, 5, 5, 4),
+                "-original-five": (None, 6, 6, None),
+                "+staged-five": (None, None, None, 5),
+            }
+            guides = {
+                "Patch: insert": "  ╭───── ",
+                "Patch: replace": "  │ ╭─── ",
+                "Staged changes": "  │ │ ╭─ ",
+            }
+            lines = preview.text.splitlines()
+            for change, color in (
+                ("+replacement", "#7f848e"),
+                ("-replacement", "#7f848e"),
+                ("+inserted", "#98c379"),
+                ("-original-two", "#e06c75"),
+                ("+staged-five", "#98c379"),
+            ):
+                assert str(preview.get_line(lines.index(change)).spans[-1].style) == color
+
+            header_guide = ""
+            for row, line in enumerate(lines):
+                numbers = expected.get(line, (None,) * 4)
+                gutter = " ".join(" " if number is None else str(number) for number in numbers)
+                guide = guides.get(line, gutter + "  ")
+                if line.startswith("@@"):
+                    guide = header_guide
+                elif line in guides:
+                    header_guide = guide.replace("╭", "│").replace("─", " ")
+                assert preview.render_line(row).text[: preview.gutter_width] == guide
+            assert not any(character in preview.text for character in "╭─│")
+
+            preview.soft_wrap = True
+            await pilot.pause()
+            wrapped_header = staged_header + 2
+            assert preview.wrapped_document.get_offsets(wrapped_header)
+            first_row = preview.wrapped_document.location_to_offset((wrapped_header, 0)).y
+            gutter_width = preview.gutter_width
+            assert (
+                preview.render_line(first_row + 1 - preview.scroll_offset.y).text[:gutter_width]
+                == "  │ │ │  "
+            )
 
     asyncio.run(run_app())
 
