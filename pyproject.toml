@@ -1,6 +1,6 @@
 [project]
 name = "stg-layers"
-version = "0.1.0"
+version = "0.2.3"
 description = "A Textual browser for StGit patch stacks"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -11,6 +11,9 @@ dependencies = [
     "textual>=8.2.8",
     "unidiff>=1.0.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/tompaton/stg-layers"
 
 [project.scripts]
 stg-layers = "stg_layers:main"

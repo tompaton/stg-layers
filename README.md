@@ -3,7 +3,7 @@
 A Textual browser for StGit repositories, with a patch tree and a read-only diff
 preview. Stage, unstage, discard, and move files, hunks, or selected lines between layers.
 
-![StGit Layers showing the patch tree on the left and a color-highlighted diff on the right](docs/stg-layers.png)
+![Screenshot: StGit Layers with app.py selected in the patch tree on the left and its additions and deletions shown in the diff on the right](docs/stg-layers.png)
 
 ## Requirements
 
@@ -13,11 +13,13 @@ preview. Stage, unstage, discard, and move files, hunks, or selected lines betwe
 
 ## Install and run
 
-Install the tool from a checkout with `uv`:
+Install StGit and run `stg init` in your repository.
+
+Install stg-layers from PyPI with `uv`:
 
 ```console
-uv tool install .
-cd /path/to/stgit-repository
+uv tool install stg-layers
+cd /path/to/your-git-repository
 stg-layers
 ```
 
@@ -179,7 +181,7 @@ path. Each hunk is labeled with its source. Hunks are sorted by their new-file
 start line, with ties ordered from the oldest patch through staged and unstaged
 changes. Changes without hunks appear at the end.
 
-![File view showing overlapping patch hunks with a line-number column for each layer](docs/stg-layers-file-view.png)
+![Screenshot: File view of diff_preview.py showing overlapping hunks from two named patches, with a separate line-number column for each layer](docs/stg-layers-file-view.png)
 
 The File view gutter starts with the original file's line numbers, followed by
 one column for each layer that changes the path, from oldest to newest. Each
@@ -238,4 +240,10 @@ uv sync --dev
 uv run pytest
 uv run ty check
 uv run ruff check
+```
+
+Install the tool from a checkout with:
+
+```console
+uv tool install .
 ```
