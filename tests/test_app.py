@@ -22,7 +22,7 @@ from stg_layers.dialogs import (
     ViewSettingsDialog,
 )
 from stg_layers.errors import RepositoryError
-from stg_layers.file_preview import FilePreview, _align_rows, _HunkRow
+from stg_layers.file_preview import FilePreview, _align_rows, _HunkBlock, _HunkRow
 from stg_layers.git import Git, parse_diff
 from stg_layers.models import (
     ChangeArea,
@@ -1448,7 +1448,6 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             )
             tree.move_cursor(node)
             await pilot.pause()
-            patch_text = patch_preview.text
             (tree if from_tree else patch_preview).focus()
             await pilot.press("f")
             assert file_preview.has_focus and file_preview.read_only
@@ -1480,8 +1479,71 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
 
             await pilot.press("f")
             assert patch_preview.has_focus and not file_preview.display
-            assert patch_preview.text == patch_text
-            assert tree.cursor_node is node
+            hunk = node.children[0]
+            assert hunk.data is not None
+            assert patch_preview.text == hunk.data.diff_text
+            assert tree.cursor_node is hunk
+            assert patch_preview.cursor_location[0] == 2
+
+    asyncio.run(run_app())
+
+
+def test_file_view_toggles_to_the_hunk_at_the_current_line() -> None:
+    class FileViewRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            header = "diff --git a/shared b/shared\n--- a/shared\n+++ b/shared\n"
+            return (
+                Patch(
+                    "older",
+                    PatchStatus.APPLIED,
+                    "",
+                    parse_diff(
+                        "older",
+                        header + "@@ -1,5 +1,5 @@\n-old\n+first\n two\n three\n four\n five\n",
+                    ),
+                ),
+                Patch(
+                    "newer",
+                    PatchStatus.CURRENT,
+                    "",
+                    parse_diff(
+                        "newer", header + "@@ -3,3 +3,3 @@\n three\n-four\n+second\n five\n"
+                    ),
+                ),
+            )
+
+    async def run_app() -> None:
+        app = StgLayersApp(FileViewRepository())
+        async with app.run_test() as pilot:
+            tree = app.query_one("#patch-tree", Tree)
+            hunks = {
+                node.data.patch_name: node
+                for node in walk_nodes(tree.root)
+                if node.data and node.data.is_hunk and node.data.patch_name in ("older", "newer")
+            }
+            newer = hunks["newer"]
+            assert newer.parent is not None
+            newer.parent.expand()
+            await pilot.pause()
+            tree.move_cursor(newer)
+            tree.focus()
+            await pilot.press("f")
+            file_preview = app.query_one("#file-view", FilePreview)
+            assert file_preview.has_focus
+            assert "Patch: older" in file_preview.text
+            assert file_preview.document.get_line(file_preview.cursor_location[0]) == " three"
+
+            row = file_preview.text.splitlines().index("+first")
+            file_preview.move_cursor((row, 0))
+            await pilot.press("f")
+            patch_preview = app.query_one("#diff-view", TextArea)
+            assert patch_preview.has_focus
+            assert tree.cursor_node is hunks["older"]
+            assert patch_preview.cursor_location[0] == 2
+
+            await pilot.press("f")
+            assert file_preview.has_focus
+            assert file_preview.document.get_line(file_preview.cursor_location[0]) == "+first"
 
     asyncio.run(run_app())
 
@@ -1643,6 +1705,60 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
                 assert preview.has_focus
 
     asyncio.run(run_app())
+
+
+def test_file_view_groups_consecutive_temporary_pairs_for_display() -> None:
+    one = (None, 1, None)
+    two = (None, 2, None)
+    three = (None, 3, None)
+    added_one = _HunkRow("+one", one, one, layer=0)
+    removed_one = _HunkRow("-one", one, one, layer=1)
+    added_two = _HunkRow("+two", two, two, layer=0)
+    removed_two = _HunkRow("-two", two, two, layer=1)
+    added_three = _HunkRow("+three", three, three, layer=0)
+    removed_three = _HunkRow("-three", three, three, layer=1)
+    later_numbers = (None, None, 2)
+    later_addition = _HunkRow("+later", later_numbers, later_numbers, layer=1)
+    later_removal = _HunkRow("-later", later_numbers, later_numbers, layer=2)
+    context = _HunkRow(" context", (3, 4, 4), (3, 4, 4))
+    block = _HunkBlock(
+        [],
+        [
+            added_one,
+            removed_one,
+            added_two,
+            removed_two,
+            later_addition,
+            later_removal,
+            context,
+            added_three,
+            removed_three,
+        ],
+        1,
+    )
+    temporary = dict(block.temporary_rows())
+
+    assert temporary == {
+        0: (0, 1),
+        1: (0, 1),
+        2: (0, 1),
+        3: (0, 1),
+        4: (1, 2),
+        5: (1, 2),
+        7: (0, 1),
+        8: (0, 1),
+    }
+    assert list(block.display_rows(temporary)) == [
+        added_one,
+        added_two,
+        removed_one,
+        removed_two,
+        later_addition,
+        later_removal,
+        context,
+        added_three,
+        removed_three,
+    ]
 
 
 def test_file_view_extends_aligned_block_with_an_add_remove_pair() -> None:

@@ -360,17 +360,45 @@ class StgLayersApp(App[None]):
     def action_toggle_file_view(self) -> None:
         file_preview = self.query_one("#file-view", FilePreview)
         if file_preview.display:
-            self._close_file_preview()
+            self._jump_to_patch_hunk(file_preview)
             return
         node = self.query_one("#patch-tree", LayerTree).cursor_node
         item = node.data if node is not None else None
         if item is None or item.file_path is None or self._loaded_data is None:
             return
         self._show_tree_item(item)
-        self.query_one("#diff-view", DiffPreview).display = False
+        preview = self.query_one("#diff-view", DiffPreview)
+        source_row = preview.cursor_location[0] if preview.has_focus else 1
+        preview.display = False
         file_preview.display = True
         self._refresh_file_preview()
         file_preview.focus()
+        if item.is_hunk:
+            file_preview.call_after_refresh(file_preview.jump_to_hunk, item, source_row)
+
+    def _jump_to_patch_hunk(self, file_preview: FilePreview) -> None:
+        item = self._shown_item
+        location = file_preview.hunk_at_cursor(item) if file_preview.has_focus and item else None
+        self._close_file_preview()
+        if location is None or item is None:
+            return
+        tree = self.query_one("#patch-tree", LayerTree)
+        target = next(
+            (
+                node
+                for node in walk_nodes(tree.root)
+                if node.data is not None
+                and node.data.file_path == item.file_path
+                and location.matches(node.data)
+            ),
+            None,
+        )
+        if target is None or target.data is None:
+            return
+        self._show_tree_item(target.data)
+        tree.reveal_selection(target)
+        preview = self.query_one("#diff-view", DiffPreview)
+        preview.call_after_refresh(preview.move_cursor, (location.row, 0))
 
     def action_move_file_layer(self, newer: bool) -> None:
         if not self.query_one("#file-view", FilePreview).display:

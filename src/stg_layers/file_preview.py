@@ -12,7 +12,7 @@ from textual.binding import Binding
 from textual.strip import Strip
 
 from stg_layers.diff_preview import DiffTextArea, diff_line_numbers
-from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch
+from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch, TreeItem
 
 
 class _LineMap:
@@ -67,11 +67,27 @@ def _project_lines(
 
 
 @dataclass(frozen=True)
+class HunkLocation:
+    patch_name: str | None
+    change_area: ChangeArea | None
+    hunk_index: int
+    row: int = 0
+
+    def matches(self, item: TreeItem) -> bool:
+        return (self.patch_name, self.change_area, self.hunk_index) == (
+            item.patch_name,
+            item.change_area,
+            item.hunk_index,
+        )
+
+
+@dataclass(frozen=True)
 class _HunkRow:
     text: str
     numbers: tuple[int | None, ...]
     projected_numbers: tuple[int | None, ...]
     layer: int = 0
+    origins: tuple[HunkLocation, ...] = ()
 
     @property
     def anchor(self) -> tuple[str, tuple[int | None, ...]]:
@@ -91,13 +107,13 @@ class _HunkRow:
             left if left is not None else right
             for left, right in zip(self.numbers, other.numbers, strict=True)
         )
-        source = other if self.is_context else self
-        return (replace(source, numbers=numbers),)
+        source, context = (other, self) if self.is_context else (self, other)
+        return (replace(source, numbers=numbers, origins=source.origins + context.origins),)
 
 
 @dataclass
 class _HunkBlock:
-    headings: list[tuple[int, str, str]]
+    headings: list[tuple[int, str, str, HunkLocation]]
     rows: list[_HunkRow]
     start_line: int
     ranges: dict[int, tuple[int, int]] = field(init=False)
@@ -118,26 +134,35 @@ class _HunkBlock:
                     return True
         return False
 
-    def header_rows(self) -> Iterator[tuple[str, tuple[int, ...], bool]]:
+    def header_rows(self) -> Iterator[tuple[str, tuple[int, ...], bool, HunkLocation]]:
         columns: list[int] = []
         for (column, label), hunks in groupby(
             sorted(self.headings, key=itemgetter(0)), key=itemgetter(0, 1)
         ):
             columns.append(column)
             active_columns = tuple(columns)
-            yield label, active_columns, True
-            for _, _, header in hunks:
-                yield header, active_columns, False
+            first, *rest = hunks
+            yield label, active_columns, True, first[3]
+            for _, _, header, location in (first, *rest):
+                yield header, active_columns, False, location
 
-    def temporary_rows(self, start_row: int) -> Iterator[int]:
-        for index, (added, removed) in enumerate(pairwise(self.rows), start_row):
+    def temporary_rows(self) -> Iterator[tuple[int, tuple[int, int]]]:
+        for index, (added, removed) in enumerate(pairwise(self.rows)):
             if (
                 added.text.startswith("+")
                 and removed.text.startswith("-")
                 and added.anchor == removed.anchor
             ):
-                yield index
-                yield index + 1
+                layers = added.layer, removed.layer
+                yield index, layers
+                yield index + 1, layers
+
+    def display_rows(self, temporary: dict[int, tuple[int, int]]) -> Iterator[_HunkRow]:
+        for layers, indices in groupby(range(len(self.rows)), key=temporary.get):
+            rows = [self.rows[index] for index in indices]
+            if layers is not None:
+                rows.sort(key=lambda row: row.text.startswith("-"))
+            yield from rows
 
 
 def _anchor_groups(rows: list[_HunkRow]) -> list[tuple[_HunkRow, ...]] | None:
@@ -251,23 +276,26 @@ def _insert_hunk_block(blocks: list[_HunkBlock], incoming: _HunkBlock) -> list[_
 
 
 def _align_hunks(
-    hunks: list[tuple[int, str, DiffHunk]], forwards: list[_LineMap], backwards: list[_LineMap]
+    hunks: list[tuple[int, str, DiffHunk, HunkLocation]],
+    forwards: list[_LineMap],
+    backwards: list[_LineMap],
 ) -> list[_HunkBlock]:
     blocks: list[_HunkBlock] = []
     # Align in layer order so intermediate changes can connect older and newer hunks.
-    for layer, label, hunk in hunks:
+    for layer, label, hunk, location in hunks:
         header, *body = hunk.diff_text.splitlines()
         hunk_numbers = diff_line_numbers(hunk.diff_text)
         rows = []
         for row, line in enumerate(body, 1):
+            origins = (replace(location, row=row),)
             if row not in hunk_numbers:
-                rows.append(_HunkRow(line, (), ()))
+                rows.append(_HunkRow(line, (), (), layer, origins))
                 continue
             old, new = hunk_numbers[row]
             projected = _project_lines(layer, old, new, forwards, backwards)
             numbers = (None,) * layer + (old, new) + (None,) * (len(forwards) - layer - 1)
-            rows.append(_HunkRow(line, numbers, projected, layer))
-        heading = layer + 1, label, header
+            rows.append(_HunkRow(line, numbers, projected, layer, origins))
+        heading = layer + 1, label, header, location
         blocks = _insert_hunk_block(blocks, _HunkBlock([heading], rows, hunk.target_start))
     return sorted(blocks, key=lambda block: block.start_line)
 
@@ -284,6 +312,7 @@ class FilePreview(DiffTextArea):
     _temporary_rows: frozenset[int] = frozenset()
     _edited_rows: dict[int, int] | None = None
     _selected_column: int | None = None
+    _origins: dict[int, tuple[HunkLocation, ...]] | None = None
 
     async def action_move_file_layer(self, newer: bool) -> None:
         await self.app.run_action(f"move_file_layer({newer})")
@@ -293,6 +322,7 @@ class FilePreview(DiffTextArea):
         self._temporary_rows = frozenset()
         self._edited_rows = None
         self._selected_column = None
+        self._origins = None
         super().load_text(text)
 
     def show_file(
@@ -305,26 +335,38 @@ class FilePreview(DiffTextArea):
         selected_patch: str | None = None,
         selected_area: ChangeArea | None = None,
     ) -> None:
-        layers = [
-            *((f"Patch: {patch.name}", patch.files) for patch in patches),
-            ("Staged changes", staged),
-            ("Unstaged changes", unstaged),
+        layers: list[tuple[str, str | None, ChangeArea | None, tuple[FileChange, ...]]] = [
+            *((f"Patch: {patch.name}", patch.name, None, patch.files) for patch in patches),
+            ("Staged changes", None, "staged", staged),
+            ("Unstaged changes", None, "unstaged", unstaged),
         ]
-        changes = [(label, file) for label, files in layers for file in files if file.path == path]
+        changes = [
+            (label, patch, area, file)
+            for label, patch, area, files in layers
+            for file in files
+            if file.path == path
+        ]
         selected_label = f"Patch: {selected_patch}" if selected_patch is not None else None
         if selected_area is not None:
             selected_label = f"{selected_area.capitalize()} changes"
         selected_column = next(
-            (column for column, (label, _) in enumerate(changes, 1) if label == selected_label),
+            (
+                column
+                for column, (label, _, _, _) in enumerate(changes, 1)
+                if label == selected_label
+            ),
             None,
         )
-        forwards = [_LineMap(file) for _, file in changes]
-        backwards = [_LineMap(file, reverse=True) for _, file in changes]
-        hunks: list[tuple[int, str, DiffHunk]] = []
+        forwards = [_LineMap(file) for _, _, _, file in changes]
+        backwards = [_LineMap(file, reverse=True) for _, _, _, file in changes]
+        hunks: list[tuple[int, str, DiffHunk, HunkLocation]] = []
         metadata_sections = []
-        for layer, (label, file) in enumerate(changes):
+        for layer, (label, patch, area, file) in enumerate(changes):
             if file.hunks:
-                hunks.extend((layer, label, hunk) for hunk in file.hunks)
+                hunks.extend(
+                    (layer, label, hunk, HunkLocation(patch, area, hunk.index))
+                    for hunk in file.hunks
+                )
             else:
                 metadata_sections.append(
                     (
@@ -355,17 +397,22 @@ class FilePreview(DiffTextArea):
         header_guides: dict[int, tuple[tuple[int, ...], bool]] = {}
         temporary_rows: set[int] = set()
         edited_rows: dict[int, int] = {}
+        origins: dict[int, tuple[HunkLocation, ...]] = {}
         for block in blocks:
-            for label, active_columns, is_heading in block.header_rows():
+            for label, active_columns, is_heading, location in block.header_rows():
                 header_guides[len(lines)] = (active_columns, is_heading)
+                origins[len(lines)] = (location,)
                 lines.append(label)
-            temporary_rows.update(block.temporary_rows(len(lines)))
+            block_temporary = dict(block.temporary_rows())
+            temporary_rows.update(len(lines) + index for index in block_temporary)
+            displayed_rows = list(block.display_rows(block_temporary))
             edited_rows.update(
                 (index, row.layer + 1)
-                for index, row in enumerate(block.rows, len(lines))
+                for index, row in enumerate(displayed_rows, len(lines))
                 if row.numbers and row.text.startswith(("+", "-"))
             )
-            for row in block.rows:
+            for row in displayed_rows:
+                origins[len(lines)] = row.origins
                 if row.numbers:
                     numbers[len(lines)] = row.numbers
                 lines.append(row.text)
@@ -384,14 +431,50 @@ class FilePreview(DiffTextArea):
             or header_guides != self._header_guides
             or temporary_rows != self._temporary_rows
             or edited_rows != self._edited_rows
+            or origins != self._origins
         ):
             self._header_guides = header_guides
             self._temporary_rows = frozenset(temporary_rows)
             self._edited_rows = edited_rows
+            self._origins = origins
             self._load_numbered_text(text, numbers, columns=columns)
         elif selection_changed:
             self._line_cache.clear()
             self.refresh()
+
+    def hunk_at_cursor(self, selected: TreeItem) -> HunkLocation | None:
+        row = self.cursor_location[0]
+        origins = self._origins.get(row, ()) if self._origins is not None else ()
+        if not origins:
+            return None
+        if self.document.get_line(row).startswith(("+", "-")):
+            return origins[0]
+        return next(
+            (
+                origin
+                for origin in origins
+                if (origin.patch_name, origin.change_area)
+                == (selected.patch_name, selected.change_area)
+            ),
+            origins[0],
+        )
+
+    def jump_to_hunk(self, item: TreeItem, source_row: int) -> None:
+        if self._origins is None:
+            return
+        row = next(
+            (
+                row
+                for row, origins in self._origins.items()
+                if (source_row != 0 or self.document.get_line(row).startswith("@@"))
+                and any(origin.matches(item) and origin.row == source_row for origin in origins)
+            ),
+            None,
+        )
+        if row is not None:
+            self.move_cursor((row, 0))
+            offset = self.wrapped_document.location_to_offset((row, 0))
+            self.scroll_to(y=offset.y, animate=False, immediate=True)
 
     def _render_gutter(self, row: int, *, continuation: bool, style: Style | None) -> Strip:
         gutter = super()._render_gutter(row, continuation=continuation, style=style)

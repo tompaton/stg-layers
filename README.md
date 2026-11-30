@@ -192,7 +192,8 @@ checks for overlap in a shared version of the file. Overlapping hunks share a
 block when their matching lines establish a clear order. Each layer is labeled
 once per block, above its original hunk headers. Hunks with ambiguous alignment
 appear separately. When an aligned block shows the same line added and then
-removed on adjacent rows, both rows are greyed out.
+removed, both rows are greyed out. Consecutive pairs with the same
+adding and removing layers show their additions grouped before their removals.
 
 File view is read-only. Moving the tree selection to another file keeps it open.
 The selected file's layer has a bold line-number column and bold added and
@@ -201,13 +202,17 @@ preview.
 
 | Key | Action |
 | --- | --- |
-| **f** | Return to the Patch preview. |
+| **f** | Return to the Patch preview and select the hunk for the current line. |
 | **n** | Select the file in the next newer layer. |
 | **p** | Select the file in the next older layer. |
 | **Arrow keys** | Move through the diff. |
 | **Shift+Arrow keys** | Select whole lines. Up/Left moves backward and Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
 | **Page Up / Page Down** | Scroll the preview. The mouse wheel also scrolls. |
 | **Tab / Shift+Tab** | Move focus back to the tree. |
+
+Opening File view from a tree hunk jumps to that hunk's first diff line.
+Toggling between previews from a hunk keeps the current line when it can be
+mapped.
 
 Layer navigation stays in File view, skips layers filtered out of the tree,
 and stops at either end.
