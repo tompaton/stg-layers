@@ -1,4 +1,6 @@
+import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 from stg_layers.errors import CommandError, RepositoryError
@@ -16,6 +18,7 @@ class CommandRunner:
         *args: str,
         allowed_returncodes: tuple[int, ...] = (),
         input_text: str | None = None,
+        environment: Mapping[str, str] | None = None,
     ) -> str:
         command = (executable, *args)
         try:
@@ -28,6 +31,7 @@ class CommandRunner:
                 encoding="utf-8",
                 errors="replace",
                 input=input_text,
+                env=os.environ | environment if environment is not None else None,
             )
         except FileNotFoundError as error:
             raise RepositoryError(f"{executable} was not found on PATH.") from error

@@ -130,7 +130,7 @@ These commands apply when the **tree** is focused.
 | Key | Selected item | Action |
 | --- | --- | --- |
 | **n** | Any | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
-| **e** | Patch | Open its message editor. **Update** applies the edited message. |
+| **e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
 | **p** | Unapplied patch | Push/apply the patch using `stg push`. StGit may reorder patches as needed. |
 | **Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
 | **c** | Patch | Commit the patch into the stack's base using `stg commit`. StGit rearranges the stack as needed. |

@@ -175,7 +175,11 @@ class StGit:
         with TempMessageFile() as message_file:
             message_file.write(message)
             with self._mutate():
-                self.stg.edit(patch_name, file=message_file.path)
+                if message.partition("\n")[0].rstrip() == "Patch:":
+                    # StGit generates a name when the editor clears this field.
+                    self.stg.edit_with_editor_contents(patch_name, message_file.path)
+                else:
+                    self.stg.edit(patch_name, file=message_file.path)
 
     def squash_message_template(self, source: str, target: str) -> str:
         return self.stg.squash(self._squash_names(source, target), name=target, save_template="-")

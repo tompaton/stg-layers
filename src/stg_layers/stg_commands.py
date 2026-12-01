@@ -1,4 +1,5 @@
 from pathlib import Path
+from shlex import quote
 
 from stg_layers.commands import CommandRunner
 
@@ -115,6 +116,15 @@ class StgCommands:
             *self._message_options(file=file, save_template=save_template),
             *(("--set-tree", set_tree) if set_tree is not None else ()),
             self._patch_ref(name),
+        )
+
+    def edit_with_editor_contents(self, name: str, file: Path) -> str:
+        return self._runner.run(
+            "stg",
+            "edit",
+            "--edit",
+            self._patch_ref(name),
+            environment={"GIT_EDITOR": f"cp -- {quote(file.as_posix())}"},
         )
 
     @staticmethod
