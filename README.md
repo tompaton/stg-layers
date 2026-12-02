@@ -77,6 +77,7 @@ under your user config directory. On Linux, this is
 | **q** | Either pane | Quit. |
 | **r** | Either pane | Refresh repository state. |
 | **v** | Either pane | Open [View Settings](#view-settings). |
+| **/** | Either pane | Open [Search](#search) in the status area. |
 | **Tab / Shift+Tab** | Either pane | Move focus between the tree and diff preview. |
 | **Up / Down** | Tree | Select the previous / next visible node and update the preview. |
 | **Right** | Expandable tree node | Expand it, or move to its first child if already expanded. |
@@ -217,6 +218,32 @@ mapped.
 Layer navigation stays in File view, skips layers filtered out of the tree,
 and stops at either end.
 
+### Search
+
+Press **/** and type a case-insensitive search string. The starting pane
+determines what is searched.
+
+- **Tree** searches patch, directory, and file names in tree order. Include a
+  slash to search repository-relative file paths, for example `src/app`.
+- **Patch Preview and File View** search diff hunk text across files and patches,
+  including staged and unstaged changes. Each matching diff line is one result.
+
+Search respects View Settings and includes items inside collapsed branches.
+Moving to a match expands its branch as needed. Matching text is highlighted in
+yellow, with a brighter highlight for the active match. In either preview,
+search scrolls to give the match surrounding context when it falls outside the
+middle third of the viewport.
+
+The status area shows the current match and total. Search keeps the first 100
+results and shows **100+** when there are more.
+
+| Key | Action |
+| --- | --- |
+| **Up / Down** | Go to the previous or next match, wrapping at either end. |
+| **Enter** | Close search and stay at the current match. |
+| **Escape** | Close search and return to the starting location. |
+| **Click the tree** | Cancel search and return to the starting location. |
+
 ### Conflict recovery
 
 If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed:
@@ -236,7 +263,8 @@ tick. Select **Refresh** after resolving the conflicts to return to the stack.
 
 ## Automatic refresh
 
-The repository is checked every two seconds for changes. 
+The repository is checked every two seconds for changes. Automatic refresh
+pauses while the search prompt is open.
 
 ## Development
 

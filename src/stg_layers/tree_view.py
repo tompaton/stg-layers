@@ -1,3 +1,6 @@
+from rich.style import Style
+from rich.text import Text
+from textual import events
 from textual.binding import Binding
 from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
@@ -5,8 +8,14 @@ from textual.widgets._tree import TreeNode
 from stg_layers.models import FileChange, Patch, PatchStatus, TreeItem
 from stg_layers.tree_builder import TreeBuilder
 
+SEARCH_MATCH_STYLE = "black on yellow"
+ACTIVE_SEARCH_MATCH_STYLE = "bold black on bright_yellow"
+
 
 class LayerTree(Tree[TreeItem]):
+    _search_spans: dict[TreeNode[TreeItem], tuple[tuple[int, int], ...]]
+    _active_search_node: TreeNode[TreeItem] | None = None
+
     BINDINGS = [
         Binding("f", "toggle_file_view", "File view"),
         Binding("m", "choose_move_target", "Move to…", priority=True),
@@ -44,8 +53,46 @@ class LayerTree(Tree[TreeItem]):
         Binding("right", "expand_or_child", show=False),
     ]
 
+    def __init__(self, *args, **kwargs) -> None:
+        self._search_spans = {}
+        super().__init__(*args, **kwargs)
+
+    def show_search_matches(
+        self,
+        spans: dict[TreeNode[TreeItem], tuple[tuple[int, int], ...]],
+        active: TreeNode[TreeItem] | None,
+    ) -> None:
+        previous = self._search_spans
+        previous_active = self._active_search_node
+        self._search_spans = spans
+        self._active_search_node = active
+        for node in previous.keys() | spans.keys():
+            if node.line >= 0 and (
+                previous.get(node) != spans.get(node)
+                or (node is previous_active) != (node is active)
+            ):
+                node.refresh()
+
+    def render_label(self, node: TreeNode[TreeItem], base_style: Style, style: Style) -> Text:
+        label = super().render_label(node, base_style, style)
+        if spans := self._search_spans.get(node):
+            offset = len(label) - len(node.label)
+            highlight = (
+                ACTIVE_SEARCH_MATCH_STYLE
+                if node is self._active_search_node
+                else SEARCH_MATCH_STYLE
+            )
+            for start, end in spans:
+                label.stylize(highlight, offset + start, offset + end)
+        return label
+
     async def action_toggle_file_view(self) -> None:
         await self.app.run_action("toggle_file_view")
+
+    async def on_click(self, event: events.Click) -> None:
+        if await self.app.run_action("cancel_search"):
+            event.prevent_default()
+            event.stop()
 
     async def action_choose_move_target(self) -> None:
         await self.app.run_action("choose_move_target(False)")

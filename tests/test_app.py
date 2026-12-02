@@ -4,10 +4,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from rich.style import Style
 from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
-from textual.widgets import Button, Checkbox, OptionList, RadioButton, Static, TextArea, Tree
+from textual.widgets import Button, Checkbox, Input, OptionList, RadioButton, Static, TextArea, Tree
 from textual.widgets.text_area import Selection
 
 from stg_layers.app import StgLayersApp
@@ -21,6 +22,7 @@ from stg_layers.dialogs import (
     PatchMessageDialog,
     ViewSettingsDialog,
 )
+from stg_layers.diff_preview import DiffTextArea
 from stg_layers.errors import RepositoryError
 from stg_layers.file_preview import FilePreview, _align_rows, _HunkBlock, _HunkRow
 from stg_layers.git import Git, parse_diff
@@ -36,8 +38,11 @@ from stg_layers.models import (
 )
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult, StGitRepository
+from stg_layers.search import Search, TreeMatch
+from stg_layers.settings import ViewSettings
 from stg_layers.stg_commands import StgCommands
 from stg_layers.tree_builder import TreeBuilder
+from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import walk_nodes
 
 
@@ -3428,6 +3433,376 @@ def test_diff_preview_resets_scroll_when_changing_items() -> None:
     asyncio.run(run_app())
 
 
+@pytest.mark.parametrize("pane", ["tree", "patch", "file"])
+def test_search_prompt_navigation_and_location_restore(
+    pane: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def find_matches(search: Search, query: str, *, from_tree: bool):
+        assert from_tree == (pane == "tree")
+        if query != "a":
+            return ()
+        return tuple(TreeMatch(node, ()) for node in targets[:2])
+
+    monkeypatch.setattr(Search, "_find_matches", find_matches)
+
+    async def run_app() -> None:
+        fixture = FixtureRepository()
+        repository = MutableFixtureRepository(
+            staged=tuple(fixture._file_change(path, "old", "new") for path in ("a", "b", "origin")),
+        )
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one("#patch-tree", Tree)
+            search = app.query_one("#search-input", Input)
+            count = app.query_one("#search-count", Static)
+            targets.extend(tree.root.children[1].children)
+            first, last, origin = targets
+            tree.focus()
+            tree.move_cursor(origin)
+            await pilot.pause()
+            if pane == "file":
+                await pilot.press("f")
+            elif pane == "patch":
+                app.action_focus_preview()
+                await pilot.pause()
+            focused = app.focused
+            preview = app.query_one("#file-view" if pane == "file" else "#diff-view", TextArea)
+            preview.move_cursor((1, 0))
+            start_selection = preview.selection
+            await pilot.press("slash")
+            assert search.has_focus
+            assert str(count.render()) == "0 / 0"
+            assert search.content_region.width == 20
+            assert count.region.x == search.region.right
+            assert not app.query_one("#status", Static).display
+
+            await pilot.press("z", "down", "up")
+            assert str(count.render()) == "0 / 0"
+            assert tree.cursor_node is origin
+            await pilot.press("backspace", "a")
+            if pane != "tree":
+                await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert str(count.render()) == "1 / 2"
+            assert tree.cursor_node is first
+            await pilot.press("up")
+            assert str(count.render()) == "2 / 2"
+            assert tree.cursor_node is last
+            await pilot.press("down")
+            assert str(count.render()) == "1 / 2"
+            assert tree.cursor_node is first
+
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.focused is focused
+            assert preview.display
+            assert preview.selection == start_selection
+            assert tree.cursor_node is origin
+            assert app.query_one("#status", Static).display
+
+            await pilot.press("slash", "a", "down", "enter")
+            assert tree.cursor_node is last
+            assert app.focused is focused
+            assert app.query_one("#status", Static).display
+            assert not search.value
+
+            await pilot.press("slash", "a", "down")
+            assert tree.cursor_node is last
+            await pilot.press("up")
+            assert tree.cursor_node is first
+            await pilot.click(tree, offset=(12, first.line - tree.scroll_offset.y))
+            assert tree.cursor_node is last
+            assert app.focused is focused
+            assert app.query_one("#status", Static).display
+
+    targets = []
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("file_view", [False, True])
+def test_diff_search_jumps_across_visible_patches_and_working_changes(
+    file_view: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Search, "RESULT_LIMIT", 4)
+
+    class SearchRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            return tuple(
+                Patch(
+                    name=name,
+                    status=status,
+                    description="",
+                    files=(self._file_change("src/shared.py", old, new),),
+                )
+                for name, status, old, new in (
+                    ("older", PatchStatus.APPLIED, "before", "the needle"),
+                    ("current", PatchStatus.CURRENT, "the needle", "after"),
+                    ("hidden", PatchStatus.HIDDEN, "after", "hidden needle"),
+                    ("unapplied", PatchStatus.UNAPPLIED, "after", "unapplied needle"),
+                )
+            )
+
+        def load_staged_changes(self) -> tuple[FileChange, ...]:
+            return (
+                self._file_change("origin.py", "old", "new"),
+                self._file_change("index.py", "old", "staged needle needle"),
+            )
+
+        def load_unstaged_changes(self) -> tuple[FileChange, ...]:
+            return parse_diff(
+                "unstaged",
+                "diff --git a/working.py b/working.py\n"
+                "--- a/working.py\n"
+                "+++ b/working.py\n"
+                "@@ -1,81 +1,81 @@\n"
+                + " context\n" * 40
+                + "-old\n+unstaged needle\n"
+                + " context\n" * 40,
+            )
+
+    config = tmp_path / "config.toml"
+    ViewSettings(show_hidden=False, show_unapplied=False).save(config)
+
+    async def run_app() -> None:
+        app = StgLayersApp(SearchRepository(), config_path=config)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            origin = next(
+                node
+                for node in walk_nodes(tree.root)
+                if node.data and node.data.is_file and node.data.file_path == "origin.py"
+            )
+            tree.focus()
+            tree.move_cursor(origin)
+            tree.root.children[2].collapse()
+            await pilot.pause()
+            if file_view:
+                await pilot.press("f")
+            else:
+                app.action_focus_preview()
+                await pilot.pause()
+            preview = app.focused
+            assert isinstance(preview, TextArea)
+            preview.move_cursor((1, 0))
+            selection = preview.selection
+            await pilot.press("slash")
+            search = app.query_one("#search-input", Input)
+            count = app.query_one("#search-count", Static)
+            assert search.has_focus
+
+            search.value = "e"
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert str(count.render()) == "1 / 4+"
+            await pilot.press("up")
+            assert str(count.render()) == "4 / 4+"
+
+            search.value = "need"
+            await pilot.pause()
+            assert str(count.render()) == "4 / 4+"
+            search.value = "NEEDLE"
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            for index, (path, patch, line) in enumerate(
+                (
+                    ("working.py", None, "+unstaged needle"),
+                    ("index.py", None, "+staged needle needle"),
+                    ("src/shared.py", "current", "-the needle"),
+                    ("src/shared.py", "older", "+the needle"),
+                ),
+                1,
+            ):
+                assert str(count.render()) == f"{index} / 4"
+                node = tree.cursor_node
+                assert node is not None and node.data is not None
+                assert (node.data.file_path, node.data.patch_name) == (path, patch)
+                assert node.data.is_hunk == (not file_view)
+                assert preview.display and search.has_focus
+                row = preview.cursor_location[0]
+                assert preview.document.get_line(row) == line
+                rendered = preview.get_line(row)
+                assert [
+                    rendered.plain[span.start : span.end]
+                    for span in rendered.spans
+                    if span.style == "bold black on bright_yellow"
+                ] == ["needle"] * line.count("needle")
+                assert rendered.get_style_at_offset(app.console, line.index("needle")).color == (
+                    Style.parse("black").color
+                )
+                visual_y = preview.wrapped_document.location_to_offset((row, 0)).y
+                if path == "working.py":
+                    tree.post_message(Tree.NodeHighlighted(origin))
+                    await pilot.pause()
+                    assert preview.document.get_line(preview.cursor_location[0]) == line
+                    visible_y = visual_y - preview.scroll_offset.y
+                    assert abs(visible_y - preview.scrollable_content_region.height // 2) <= 1
+                    assert isinstance(preview, DiffTextArea)
+                    scroll_y = preview.scroll_offset.y
+                    preview.move_to_search_row(row + 1)
+                    await pilot.pause()
+                    assert preview.cursor_location[0] == row + 1
+                    assert preview.scroll_offset.y == scroll_y
+                    preview.move_to_search_row(row)
+                    await pilot.pause()
+                strip = list(preview.render_line(visual_y - preview.scroll_offset.y))
+                search_backgrounds = {
+                    Style.parse("on yellow").bgcolor,
+                    Style.parse("on bright_yellow").bgcolor,
+                }
+                assert "".join(
+                    segment.text
+                    for segment in strip
+                    if segment.style and segment.style.bgcolor in search_backgrounds
+                ) == "needle" * line.count("needle")
+                if file_view and patch is not None:
+                    assert "Patch: older" in preview.text and "Patch: current" in preview.text
+                    other_line = next(
+                        index
+                        for index, text in enumerate(preview.text.splitlines())
+                        if text in {"-the needle", "+the needle"} and index != row
+                    )
+                    assert any(
+                        span.style == "black on yellow"
+                        for span in preview.get_line(other_line).spans
+                    )
+                await pilot.press("down")
+
+            assert str(count.render()) == "1 / 4"
+            search.value = "after"
+            await pilot.press("escape")
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert tree.cursor_node is origin
+            assert app.focused is preview
+            assert preview.selection == selection
+
+            await pilot.press("slash")
+            search.value = "staged needle needle"
+            await pilot.press("enter")
+            assert app.focused is preview
+            row = preview.cursor_location[0]
+            assert preview.document.get_line(row) == "+staged needle needle"
+            assert not any(
+                span.style in ("black on yellow", "bold black on bright_yellow")
+                for span in preview.get_line(row).spans
+            )
+
+    asyncio.run(run_app())
+
+
+def test_tree_search_reveals_collapsed_matches_and_respects_view_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Search, "RESULT_LIMIT", 2)
+
+    class SearchRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            return tuple(
+                Patch(
+                    name=f"patch-{status.value}",
+                    status=status,
+                    description="description-only",
+                    files=(self._file_change("nested/Example.py", "old", "new"),),
+                )
+                for status in (PatchStatus.CURRENT, PatchStatus.UNAPPLIED, PatchStatus.HIDDEN)
+            )
+
+        def load_staged_changes(self) -> tuple[FileChange, ...]:
+            return (self._file_change("tests/Example.py", "old", "new"),)
+
+    config = tmp_path / "config.toml"
+    ViewSettings(show_hidden=False, show_unapplied=False).save(config)
+
+    async def run_app() -> None:
+        app = StgLayersApp(SearchRepository(), config_path=config)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            search = app.query_one("#search-input", Input)
+            count = app.query_one("#search-count", Static)
+            nodes = walk_nodes(tree.root)
+            staged, nested = [
+                node
+                for node in nodes
+                if node.data
+                and node.data.is_file
+                and node.data.require_file_path().endswith("Example.py")
+            ]
+            directory = nested.parent
+            assert directory is not None
+            directory.collapse()
+            origin = tree.root.children[0]
+            tree.focus()
+            tree.move_cursor(origin)
+            await pilot.pause()
+            await pilot.press("slash")
+
+            search.value = "example.PY"
+            await pilot.pause()
+            assert str(count.render()) == "1 / 2"
+            assert tree.cursor_node is staged
+            assert directory.is_collapsed
+            label = tree.render_label(staged, Style(), Style())
+            assert any(
+                label.plain[s.start : s.end] == "Example.py"
+                and s.style == "bold black on bright_yellow"
+                for s in label.spans
+            )
+
+            await pilot.press("down")
+            assert str(count.render()) == "2 / 2"
+            assert directory.is_expanded
+            assert tree.cursor_node is nested
+            label = tree.render_label(staged, Style(), Style())
+            assert any(s.style == "black on yellow" for s in label.spans)
+            await pilot.press("down")
+            assert tree.cursor_node is staged
+
+            for query, expected in (("nested/exam", nested), ("tests/exam", staged)):
+                search.value = query
+                await pilot.pause()
+                assert str(count.render()) == "1 / 1"
+                assert tree.cursor_node is expected
+                label = tree.render_label(expected, Style(), Style())
+                assert any(
+                    label.plain[span.start : span.end] == "Exam"
+                    and span.style == "bold black on bright_yellow"
+                    for span in label.spans
+                )
+
+            for query, kind in (("nested", "is_directory"), ("patch-current", "is_patch")):
+                search.value = query
+                await pilot.pause()
+                assert str(count.render()) == "1 / 1"
+                assert tree.cursor_node is not None and getattr(tree.cursor_node.data, kind)
+
+            search.value = "."
+            await pilot.pause()
+            assert str(count.render()) == "1 / 2+"
+            await pilot.press("up")
+            assert str(count.render()) == "2 / 2+"
+
+            for query in ("description-only", "patch-hidden", "patch-unapplied", "@@"):
+                search.value = query
+                await pilot.pause()
+                assert str(count.render()) == "0 / 0"
+
+            search.value = "Example.py"
+            await pilot.pause()
+            await pilot.press("escape")
+            assert tree.cursor_node is origin
+            assert not any(
+                span.style == "bold black on bright_yellow"
+                for span in tree.render_label(staged, Style(), Style()).spans
+            )
+            await pilot.press("slash")
+            search.value = "Example.py"
+            await pilot.pause()
+            await pilot.press("down", "enter")
+            assert tree.cursor_node is nested
+            assert tree.has_focus
+
+    asyncio.run(run_app())
+
+
 async def _select_first_staged_file(app: StgLayersApp, pilot) -> tuple[Tree, TextArea]:
     tree = app.query_one("#patch-tree", Tree)
     tree.focus()
@@ -3516,6 +3891,48 @@ def test_automatic_refresh_waits_until_idle(reason: str) -> None:
                 app._repository_busy -= 1
             await app._refresh_changed_repository()
             assert app._loaded_data != original
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("exit_key", ["enter", "escape"])
+def test_search_pins_tree_until_search_finishes(exit_key: str) -> None:
+    async def run_app() -> None:
+        fixture = FixtureRepository()
+        repository = MutableFixtureRepository(
+            staged=tuple(
+                fixture._file_change(path, "old", "new")
+                for path in ("before.py", "match-old.py", "match-other.py")
+            )
+        )
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            staged = tree.root.children[1]
+            origin, old, other = staged.children
+            tree.focus()
+            tree.move_cursor(origin)
+            await pilot.press("slash", "m", "a", "t", "c", "h")
+            assert tree.cursor_node is old
+
+            repository.staged[1] = fixture._file_change("match-new.py", "old", "new")
+            await app._refresh_changed_repository()
+            assert staged.children[1] is old
+            assert not await app.run_action("refresh_stack")
+            assert not await app.run_action("view_settings")
+            await pilot.press("down")
+            assert tree.cursor_node is other
+            await pilot.press(exit_key)
+            assert tree.cursor_node is (other if exit_key == "enter" else origin)
+
+            await app._refresh_changed_repository()
+            await pilot.pause()
+            await pilot.press("slash", "m", "a", "t", "c", "h")
+            result = tree.cursor_node
+            assert result is not None and result.data is not None
+            assert result.data.file_path == "match-new.py"
+            assert result is not old
 
     asyncio.run(run_app())
 

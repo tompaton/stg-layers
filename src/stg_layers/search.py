@@ -1,0 +1,325 @@
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from itertools import islice
+from typing import TYPE_CHECKING
+
+from textual.containers import Horizontal
+from textual.geometry import Offset
+from textual.timer import Timer
+from textual.widgets import Input, Static
+from textual.widgets._tree import TreeNode
+from textual.widgets.text_area import Selection
+
+from stg_layers.diff_preview import DiffPreview, DiffTextArea
+from stg_layers.file_preview import FilePreview, HunkLocation
+from stg_layers.models import TreeItem
+from stg_layers.tree_view import LayerTree
+from stg_layers.tree_walker import iter_nodes
+
+if TYPE_CHECKING:
+    from stg_layers.app import StgLayersApp
+
+
+@dataclass(frozen=True)
+class SearchOrigin:
+    focused: LayerTree | DiffTextArea
+    node: TreeNode[TreeItem] | None
+    tree_scroll: Offset
+    shown_item: TreeItem | None
+    preview: DiffTextArea
+    selection: Selection
+    preview_scroll: Offset
+
+
+@dataclass(frozen=True)
+class TreeMatch:
+    node: TreeNode[TreeItem]
+    spans: tuple[tuple[int, int], ...]
+
+
+@dataclass(frozen=True)
+class DiffMatch:
+    node: TreeNode[TreeItem]
+    row: int
+    spans: tuple[tuple[int, int], ...]
+
+    def location(self) -> HunkLocation:
+        item = self.node.data
+        assert item is not None and item.hunk_index is not None
+        return HunkLocation(item.patch_name, item.change_area, item.hunk_index, self.row)
+
+
+class Search:
+    """Manage the search prompt and navigation in the tree and previews."""
+
+    RESULT_LIMIT = 100
+    DIFF_DEBOUNCE_SECONDS = 0.15
+
+    def __init__(self, app: StgLayersApp) -> None:
+        self.app = app
+        self._origin: SearchOrigin | None = None
+        self._results: tuple[TreeMatch | DiffMatch, ...] = ()
+        self._current_index: int | None = None
+        self._truncated = False
+        self._timer: Timer | None = None
+        self._pending_query: str | None = None
+        self._pending_jump: DiffMatch | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._origin is not None
+
+    def build_prompt(self) -> Horizontal:
+        prompt = Horizontal(
+            Static("/", id="search-label", markup=False),
+            Input(placeholder="Search", id="search-input"),
+            Static("0 / 0", id="search-count", markup=False),
+            id="search-bar",
+        )
+        prompt.display = False
+        return prompt
+
+    def start(self) -> None:
+        focused = self.app.focused
+        if self.active or not isinstance(focused, (LayerTree, DiffTextArea)):
+            return
+        tree = self.app.query_one("#patch-tree", LayerTree)
+        preview = self.app.query_one("#file-view", FilePreview)
+        if not preview.display:
+            preview = self.app.query_one("#diff-view", DiffPreview)
+        self._origin = SearchOrigin(
+            focused,
+            tree.cursor_node,
+            tree.scroll_offset,
+            self.app._shown_item,
+            preview,
+            preview.selection,
+            preview.scroll_offset,
+        )
+        self.app.query_one("#status", Static).display = False
+        self.app.query_one("#search-bar", Horizontal).display = True
+        self._update_count()
+        self.focus()
+
+    def focus(self) -> None:
+        self.app.screen.set_focus(self.app.query_one("#search-input", Input))
+
+    def _find_matches(self, query: str, *, from_tree: bool) -> tuple[TreeMatch | DiffMatch, ...]:
+        tree = self.app.query_one("#patch-tree", LayerTree)
+        pattern = re.compile(re.escape(query), re.IGNORECASE)
+        matches = (
+            self._tree_matches(tree, pattern, search_paths="/" in query)
+            if from_tree
+            else self._diff_matches(tree, pattern)
+        )
+        return tuple(islice(matches, self.RESULT_LIMIT + 1))
+
+    @staticmethod
+    def _tree_matches(
+        tree: LayerTree, pattern: re.Pattern[str], *, search_paths: bool
+    ) -> Iterator[TreeMatch]:
+        for node in iter_nodes(tree.root):
+            item = node.data
+            if item is None or item.name_span is None:
+                continue
+            start, end = item.name_span
+            label = str(node.label)
+            spans = tuple(match.span() for match in pattern.finditer(label, start, end))
+            if not spans and search_paths and item.is_file:
+                path = item.require_file_path()
+                matches = tuple(pattern.finditer(path))
+                if matches:
+                    name = label[start:end]
+                    offset = len(path) - len(name)
+                    if path.endswith(name):
+                        spans = tuple(
+                            (start + max(0, match.start() - offset), start + match.end() - offset)
+                            for match in matches
+                            if match.end() > offset
+                        )
+                    if not spans:
+                        spans = ((start, end),)
+            if spans:
+                yield TreeMatch(node, spans)
+
+    @staticmethod
+    def _diff_matches(tree: LayerTree, pattern: re.Pattern[str]) -> Iterator[DiffMatch]:
+        for node in iter_nodes(tree.root):
+            item = node.data
+            if item is None or not item.is_hunk:
+                continue
+            for row, line in enumerate(item.diff_text.splitlines()):
+                if line.startswith((" ", "+", "-")):
+                    spans = tuple(match.span() for match in pattern.finditer(line, 1))
+                    if spans:
+                        yield DiffMatch(node, row, spans)
+
+    def update(self, query: str) -> None:
+        origin = self._origin
+        if origin is None:
+            return
+        if query and isinstance(origin.focused, DiffTextArea):
+            self._clear_pending_query()
+            self._pending_query = query
+            self._timer = self.app.set_timer(self.DIFF_DEBOUNCE_SECONDS, self._flush_query)
+            return
+        self._clear_pending_query()
+        self._apply_query(query)
+
+    def _clear_pending_query(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+        self._timer = None
+        self._pending_query = None
+
+    def _flush_query(self) -> None:
+        if self._pending_query is not None:
+            query = self._pending_query
+            self._clear_pending_query()
+            self._apply_query(query)
+
+    def _apply_query(self, query: str) -> None:
+        origin = self._origin
+        assert origin is not None
+        self._pending_jump = None
+        results = (
+            self._find_matches(query, from_tree=isinstance(origin.focused, LayerTree))
+            if query
+            else ()
+        )
+        self._truncated = len(results) > self.RESULT_LIMIT
+        self._results = results[: self.RESULT_LIMIT]
+        self._current_index = 0 if self._results else None
+        self._show_current_match()
+
+    def move(self, step: int) -> None:
+        self._flush_query()
+        if self._current_index is not None:
+            self._current_index = (self._current_index + step) % len(self._results)
+            self._show_current_match()
+
+    def _show_current_match(self) -> None:
+        tree = self.app.query_one("#patch-tree", LayerTree)
+        active = self._results[self._current_index] if self._current_index is not None else None
+        tree.show_search_matches(
+            {match.node: match.spans for match in self._results if isinstance(match, TreeMatch)},
+            active.node if isinstance(active, TreeMatch) else None,
+        )
+        if isinstance(active, TreeMatch):
+            tree.reveal_selection(active.node)
+        elif isinstance(active, DiffMatch):
+            self._show_diff_match(tree, active)
+        elif self._origin is not None:
+            self._origin.preview.show_search_matches({}, None)
+        self._update_count()
+
+    def _show_diff_match(self, tree: LayerTree, match: DiffMatch) -> None:
+        origin = self._origin
+        assert origin is not None
+        preview = origin.preview
+        target = match.node.parent if isinstance(preview, FilePreview) else match.node
+        assert target is not None
+        self._pending_jump = match
+        tree.reveal_selection(target)
+        tree.call_after_refresh(self._jump_to_diff_match, preview, target, match)
+
+    def _jump_to_diff_match(
+        self, preview: DiffTextArea, target: TreeNode[TreeItem], match: DiffMatch
+    ) -> None:
+        if self._pending_jump is not match:
+            return
+        self._pending_jump = None
+        self.app._show_tree_item(target.data)
+        if isinstance(preview, FilePreview):
+            item = match.node.data
+            assert item is not None
+            preview.jump_to_hunk(item, match.row, for_search=True)
+        else:
+            preview.move_to_search_row(match.row)
+        if self.active:
+            self._highlight_diff_matches(preview, target, match)
+
+    def _highlight_diff_matches(
+        self, preview: DiffTextArea, target: TreeNode[TreeItem], active: DiffMatch
+    ) -> None:
+        if isinstance(preview, FilePreview):
+            assert target.data is not None
+            path = target.data.file_path
+            matches = {
+                match.location(): match.spans
+                for match in self._results
+                if isinstance(match, DiffMatch)
+                and match.node.data is not None
+                and match.node.data.file_path == path
+            }
+            rows = preview.display_rows_for_hunk_locations(set(matches))
+            preview.show_search_matches(
+                {row: matches[location] for location, row in rows.items()},
+                rows.get(active.location()),
+            )
+        else:
+            preview.show_search_matches(
+                {
+                    match.row: match.spans
+                    for match in self._results
+                    if isinstance(match, DiffMatch) and match.node is target
+                },
+                active.row,
+            )
+
+    def _update_count(self) -> None:
+        index = self._current_index + 1 if self._current_index is not None else 0
+        suffix = "+" if self._truncated else ""
+        self.app.query_one("#search-count", Static).update(
+            f"{index} / {len(self._results)}{suffix}"
+        )
+
+    def finish(self, *, cancel: bool = False) -> None:
+        origin = self._origin
+        if origin is None:
+            return
+        if cancel:
+            self._clear_pending_query()
+            self._pending_jump = None
+        else:
+            self._flush_query()
+        self._origin = None
+        self._results = ()
+        self._current_index = None
+        self._truncated = False
+        origin.preview.show_search_matches({}, None)
+        self.app.query_one("#patch-tree", LayerTree).show_search_matches({}, None)
+        self.app.query_one("#search-input", Input).clear()
+        self.app.query_one("#search-bar", Horizontal).display = False
+        self.app.query_one("#status", Static).display = True
+        if isinstance(origin.focused, LayerTree):
+            origin.focused.focus()
+        else:
+            self.app.action_focus_preview()
+        if cancel:
+            self.app.call_after_refresh(self._restore_origin, origin)
+
+    def _restore_origin(self, origin: SearchOrigin) -> None:
+        app = self.app
+        tree = app.query_one("#patch-tree", LayerTree)
+        if origin.node is None:
+            tree.move_cursor(None)
+        else:
+            tree.restore_selection(origin.node)
+        if origin.shown_item is None:
+            app._shown_item = None
+            app.query_one("#selection-title", Static).update(app.EMPTY_PREVIEW_TITLE)
+            origin.preview.load_text("")
+        else:
+            app._show_tree_item(origin.shown_item)
+        if isinstance(origin.preview, FilePreview):
+            app.query_one("#diff-view", DiffPreview).display = False
+            origin.preview.display = True
+            app._refresh_file_preview()
+        else:
+            app._close_file_preview()
+        origin.focused.focus()
+        origin.preview.selection = origin.selection
+        tree.scroll_to(*origin.tree_scroll, animate=False, immediate=True)
+        origin.preview.scroll_to(*origin.preview_scroll, animate=False, immediate=True)

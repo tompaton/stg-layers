@@ -14,7 +14,7 @@ from stg_layers.errors import RepositoryError
 from stg_layers.git import parse_diff
 from stg_layers.models import TreeItem
 from stg_layers.partial_diff import HunkLineSelection
-from stg_layers.tree_view import LayerTree
+from stg_layers.tree_view import ACTIVE_SEARCH_MATCH_STYLE, SEARCH_MATCH_STYLE, LayerTree
 from stg_layers.tree_walker import walk_nodes
 
 _DIFF_LINE_STYLES = (
@@ -23,6 +23,7 @@ _DIFF_LINE_STYLES = (
     (("@@",), Style(color="#c678dd")),
     (("diff --", "Binary files ", "GIT binary patch"), Style(color="#61afef")),
 )
+_ACTIVE_SEARCH_STYLE = Style.parse(ACTIVE_SEARCH_MATCH_STYLE)
 
 
 _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -59,6 +60,8 @@ class DiffTextArea(TextArea):
         self._diff_numbers: Mapping[int, tuple[int | None, ...]] = {}
         self._number_columns = 2
         self._number_width = 1
+        self._search_spans: dict[int, tuple[tuple[int, int], ...]] = {}
+        self._active_search_row: int | None = None
         super().__init__(
             "",
             read_only=True,
@@ -93,11 +96,26 @@ class DiffTextArea(TextArea):
         # Retain TextArea's wrapped text, selection, and gutter style.
         strip = super()._render_line(y)
         visual_row = y + self.scroll_offset.y
-        if not self.show_line_numbers or visual_row >= self.wrapped_document.height:
+        if visual_row >= self.wrapped_document.height:
             return strip
         row, column = self.wrapped_document.offset_to_location(Offset(0, visual_row))
-        gutter = self._render_gutter(row, continuation=column != 0, style=next(iter(strip)).style)
-        return Strip.join([gutter, strip.crop(self.gutter_width)])
+        if self.show_line_numbers:
+            gutter = self._render_gutter(
+                row, continuation=column != 0, style=next(iter(strip)).style
+            )
+            strip = Strip.join([gutter, strip.crop(self.gutter_width)])
+        if row == self._active_search_row:
+            # TextArea applies its cursor-line style after rendering the search spans.
+            strip = Strip(
+                [
+                    Segment(segment.text, segment.style + _ACTIVE_SEARCH_STYLE)
+                    if segment.style and segment.style.meta.get("active_search_match")
+                    else segment
+                    for segment in strip
+                ],
+                strip.cell_length,
+            )
+        return strip
 
     def _render_gutter(self, row: int, *, continuation: bool, style: Style | None) -> Strip:
         gutter = self._gutter_text(row, continuation=continuation).rjust(self.gutter_width)
@@ -113,12 +131,43 @@ class DiffTextArea(TextArea):
         )
 
     def get_line(self, line_index: int) -> Text:
+        line = self._get_diff_line(line_index)
+        if spans := self._search_spans.get(line_index):
+            highlight = (
+                ACTIVE_SEARCH_MATCH_STYLE
+                if line_index == self._active_search_row
+                else SEARCH_MATCH_STYLE
+            )
+            for start, end in spans:
+                line.stylize(highlight, start, end)
+                if line_index == self._active_search_row:
+                    line.stylize(Style(meta={"active_search_match": True}), start, end)
+        return line
+
+    def _get_diff_line(self, line_index: int) -> Text:
         line = super().get_line(line_index)
         for prefixes, style in _DIFF_LINE_STYLES:
             if line.plain.startswith(prefixes):
                 line.stylize(style)
                 break
         return line
+
+    def show_search_matches(
+        self, spans: dict[int, tuple[tuple[int, int], ...]], active_row: int | None
+    ) -> None:
+        if spans == self._search_spans and active_row == self._active_search_row:
+            return
+        self._search_spans = spans
+        self._active_search_row = active_row
+        self._line_cache.clear()
+        self.refresh()
+
+    def move_to_search_row(self, row: int) -> None:
+        visual_row = self.wrapped_document.location_to_offset((row, 0)).y
+        visible_row = visual_row - self.scroll_offset.y
+        height = self.scrollable_content_region.height
+        in_middle_third = height // 3 <= visible_row < height - height // 3
+        self.move_cursor((row, 0), center=not in_middle_third)
 
     def _validate_selection(self, selection: Selection) -> Selection:
         selection = super()._validate_selection(selection)

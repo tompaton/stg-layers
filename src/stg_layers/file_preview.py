@@ -459,7 +459,7 @@ class FilePreview(DiffTextArea):
             origins[0],
         )
 
-    def jump_to_hunk(self, item: TreeItem, source_row: int) -> None:
+    def jump_to_hunk(self, item: TreeItem, source_row: int, *, for_search: bool = False) -> None:
         if self._origins is None:
             return
         row = next(
@@ -472,9 +472,22 @@ class FilePreview(DiffTextArea):
             None,
         )
         if row is not None:
-            self.move_cursor((row, 0))
-            offset = self.wrapped_document.location_to_offset((row, 0))
-            self.scroll_to(y=offset.y, animate=False, immediate=True)
+            if for_search:
+                self.move_to_search_row(row)
+            else:
+                self.move_cursor((row, 0))
+                offset = self.wrapped_document.location_to_offset((row, 0))
+                self.scroll_to(y=offset.y, animate=False, immediate=True)
+
+    def display_rows_for_hunk_locations(
+        self, locations: set[HunkLocation]
+    ) -> dict[HunkLocation, int]:
+        return {
+            origin: row
+            for row, origins in (self._origins or {}).items()
+            for origin in origins
+            if origin in locations
+        }
 
     def _render_gutter(self, row: int, *, continuation: bool, style: Style | None) -> Strip:
         gutter = super()._render_gutter(row, continuation=continuation, style=style)
@@ -507,8 +520,8 @@ class FilePreview(DiffTextArea):
             gutter[anchor:-1] = "╭" + "─" * (width - anchor - 2)
         return "".join(gutter)
 
-    def get_line(self, line_index: int) -> Text:
-        line = super().get_line(line_index)
+    def _get_diff_line(self, line_index: int) -> Text:
+        line = super()._get_diff_line(line_index)
         if line_index in self._temporary_rows:
             line.stylize("#7f848e")
         elif line.plain.startswith("Patch: ") or line.plain in (

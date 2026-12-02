@@ -9,7 +9,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Footer, Header, Static, TextArea, Tree
+from textual.widgets import Footer, Header, Input, Static, TextArea, Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
@@ -27,6 +27,7 @@ from stg_layers.file_preview import FilePreview
 from stg_layers.models import FileChange, FileConflict, Patch, PatchStatus, TreeItem
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
+from stg_layers.search import Search
 from stg_layers.settings import ViewSettings
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import next_change_selection, walk_nodes
@@ -153,6 +154,7 @@ class StackReader(Protocol):
 class StgLayersApp(App[None]):
     TITLE = "StGit Layers"
     AUTO_REFRESH_INTERVAL = 2.0
+    EMPTY_PREVIEW_TITLE = "Select a patch, file, or hunk."
     CSS = """
     #main {
         height: 1fr;
@@ -187,11 +189,33 @@ class StgLayersApp(App[None]):
         height: 1;
         padding: 0 1;
     }
+
+    #search-bar {
+        height: 1;
+        padding: 0 1;
+    }
+
+    #search-input {
+        width: 22;
+        max-width: 75%;
+        height: 1;
+        border: none;
+        padding: 0 1;
+    }
+
+    #search-label, #search-count {
+        width: auto;
+    }
     """
     BINDINGS = [
         Binding("r", "refresh_stack", "Refresh"),
         Binding("v", "view_settings", "View Settings"),
         Binding("q", "quit", "Quit"),
+        Binding("slash", "start_search", "Search", priority=True),
+        Binding("up", "move_search(-1)", show=False, priority=True),
+        Binding("down", "move_search(1)", show=False, priority=True),
+        Binding("escape", "cancel_search", show=False, priority=True),
+        Binding("tab,shift+tab", "focus_search", show=False, priority=True),
     ]
 
     def __init__(self, repository: StackReader, *, config_path: Path | None = None) -> None:
@@ -205,6 +229,7 @@ class StgLayersApp(App[None]):
         self._auto_refresh_done = asyncio.Event()
         self._auto_refresh_done.set()
         self._shown_item: TreeItem | None = None
+        self._search = Search(self)
         self._loaded_identity: tuple[str | None, str | None] | None = None
         self._loaded_data: (
             tuple[
@@ -271,7 +296,7 @@ class StgLayersApp(App[None]):
                 tree.root.expand()
                 yield tree
             with Vertical(id="preview-pane"):
-                yield Static("Select a patch, file, or hunk.", id="selection-title", markup=False)
+                yield Static(self.EMPTY_PREVIEW_TITLE, id="selection-title", markup=False)
                 yield DiffPreview(
                     id="diff-view",
                     soft_wrap=self._view_settings.word_wrap,
@@ -285,6 +310,7 @@ class StgLayersApp(App[None]):
                 file_preview.display = False
                 yield file_preview
         yield Static("Loading StGit stack...", id="status", markup=False)
+        yield self._search.build_prompt()
         yield Footer()
 
     def _repository_label(self) -> Text:
@@ -303,6 +329,7 @@ class StgLayersApp(App[None]):
     async def _refresh_changed_repository(self) -> None:
         if (
             self._repository_busy
+            or self._search.active
             or self.workers
             or len(self.screen_stack) > 1
             or self._conflict_locked
@@ -321,7 +348,8 @@ class StgLayersApp(App[None]):
 
     @on(Tree.NodeHighlighted)
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[TreeItem]) -> None:
-        self._show_tree_item(event.node.data)
+        if event.node is event.control.cursor_node:
+            self._show_tree_item(event.node.data)
 
     def _show_tree_item(self, item: TreeItem | None) -> None:
         if item == self._shown_item:
@@ -456,6 +484,41 @@ class StgLayersApp(App[None]):
 
     def _show_status(self, message: str) -> None:
         self.query_one("#status", Static).update(message)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "start_search":
+            return (
+                isinstance(self.focused, (LayerTree, DiffTextArea))
+                and not self._search.active
+                and self._auto_refresh_done.is_set()
+                and not self._repository_busy
+                and not self.workers
+            )
+        if action in {"move_search", "cancel_search", "focus_search"}:
+            return self._search.active
+        if self._search.active and action in {"refresh_stack", "view_settings"}:
+            return False
+        return super().check_action(action, parameters)
+
+    def action_start_search(self) -> None:
+        self._search.start()
+
+    def action_focus_search(self) -> None:
+        self._search.focus()
+
+    def action_move_search(self, step: int) -> None:
+        self._search.move(step)
+
+    def action_cancel_search(self) -> None:
+        self._search.finish(cancel=True)
+
+    @on(Input.Changed, "#search-input")
+    def _update_search_results(self, event: Input.Changed) -> None:
+        self._search.update(event.value)
+
+    @on(Input.Submitted, "#search-input")
+    def _accept_search(self) -> None:
+        self._search.finish()
 
     async def _load_stack(
         self,

@@ -1,6 +1,6 @@
 """Traversal and selection queries over existing layer tree nodes."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 
 from textual.widgets._tree import TreeNode
 
@@ -93,13 +93,15 @@ def change_group_files(node: TreeNode[TreeItem]) -> tuple[TreeNode[TreeItem], ..
 
 
 def walk_nodes(root: TreeNode[TreeItem]) -> list[TreeNode[TreeItem]]:
-    nodes: list[TreeNode[TreeItem]] = []
+    return list(iter_nodes(root))
+
+
+def iter_nodes(root: TreeNode[TreeItem]) -> Iterator[TreeNode[TreeItem]]:
     pending = list(reversed(root.children))
     while pending:
         node = pending.pop()
-        nodes.append(node)
+        yield node
         pending.extend(reversed(node.children))
-    return nodes
 
 
 def selected_file_expansion(

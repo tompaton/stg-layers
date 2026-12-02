@@ -112,6 +112,7 @@ class TreeItem:
     hunk_key: str | None = None
     change_area: ChangeArea | None = None
     directory_path: str | None = None
+    name_span: tuple[int, int] | None = None
 
     @property
     def is_hunk(self) -> bool:
@@ -220,6 +221,7 @@ class TreeItem:
             diff_text="",
             patch_name=patch_name,
             change_area=change_area,
+            name_span=None,
         )
 
     def as_group_selection(self) -> Self:
@@ -250,15 +252,19 @@ class TreeItem:
     @classmethod
     def for_patch(cls, patch: Patch) -> tuple[Self, Text]:
         label = Text()
+        prefix = f"[{_PATCH_STATUS_MARKERS[patch.status]}"
         label.append(
-            f"[{_PATCH_STATUS_MARKERS[patch.status]}{patch.name}]",
+            f"{prefix}{patch.name}]",
             style=_PATCH_STATUS_STYLES[patch.status],
         )
         if patch.description:
             label.append(" ")
             label.append(patch.description, style="bold")
         return cls(
-            title=f"Patch: {patch.name}", diff_text=patch.diff_text, patch_name=patch.name
+            title=f"Patch: {patch.name}",
+            diff_text=patch.diff_text,
+            patch_name=patch.name,
+            name_span=(len(prefix), len(prefix) + len(patch.name)),
         ), label
 
     @classmethod
@@ -271,13 +277,15 @@ class TreeItem:
         change_area: ChangeArea | None = None,
     ) -> tuple[Self, Text]:
         cls._section(patch_name, change_area)
+        name = display_name or path
         return cls(
             title=f"{patch_name or change_area} / {path}/",
             diff_text="",
             patch_name=patch_name,
             change_area=change_area,
             directory_path=path,
-        ), Text(display_name or path, style="white")
+            name_span=(0, len(name)),
+        ), Text(name, style="white")
 
     @classmethod
     def for_file(
@@ -305,6 +313,7 @@ class TreeItem:
             patch_name=patch_name,
             file_path=file.path,
             change_area=change_area,
+            name_span=(0, len(display_path)),
         ), label
 
     @classmethod
@@ -323,6 +332,7 @@ class TreeItem:
             diff_text=hunk.diff_text,
             hunk_index=hunk.index,
             hunk_key=hunk_key(hunk.diff_text),
+            name_span=None,
         ), Text(hunk.header, style="yellow")
 
     @staticmethod
