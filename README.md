@@ -1,19 +1,19 @@
-# StGit Layers
+# Stacked Git Layers
 
-A Textual browser for StGit repositories, with a patch tree and a read-only diff
+A Textual browser for Stacked Git repositories, with a patch tree and a read-only diff
 preview. Stage, unstage, discard, and move files, hunks, or selected lines between layers.
 
-![Screenshot: StGit Layers with app.py selected in the patch tree on the left and its additions and deletions shown in the diff on the right](docs/stg-layers.png)
+![Screenshot: Stacked Git Layers with app.py selected in the patch tree on the left and its additions and deletions shown in the diff on the right](docs/stg-layers.png)
 
 ## Requirements
 
 - Python 3.14 or newer
 - Git
-- StGit (`stg`)
+- [Stacked Git](https://stacked-git.github.io) (`stg`)
 
 ## Install and run
 
-Install StGit and run `stg init` in your repository.
+Install Stacked Git and run `stg init` in your repository.
 
 Install stg-layers from PyPI with `uv`:
 
@@ -132,9 +132,9 @@ These commands apply when the **tree** is focused.
 | --- | --- | --- |
 | **n** | Any | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
 | **e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
-| **p** | Unapplied patch | Push/apply the patch using `stg push`. StGit may reorder patches as needed. |
+| **p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
 | **Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
-| **c** | Patch | Commit the patch into the stack's base using `stg commit`. StGit rearranges the stack as needed. |
+| **c** | Patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
 | **Shift+C** | Any, including an empty stack | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
 | **h** | Patch | Hide the patch, unapplying it first if necessary. |
 | **Shift+H** | Patch | Unhide the patch, leaving it unapplied. |
