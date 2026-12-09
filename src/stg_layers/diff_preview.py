@@ -20,6 +20,7 @@ from stg_layers.tree_walker import walk_nodes
 _DIFF_LINE_STYLES = (
     (("+",), Style(color="#98c379")),
     (("-",), Style(color="#e06c75")),
+    (("~",), Style(color="#7f848e")),
     (("@@",), Style(color="#c678dd")),
     (("diff --", "Binary files ", "GIT binary patch"), Style(color="#61afef")),
 )

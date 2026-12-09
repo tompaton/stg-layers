@@ -27,14 +27,16 @@ class LayerTree(Tree[TreeItem]):
             priority=True,
         ),
         Binding("n", "create_patch", "New patch"),
-        Binding("c", "patch_operation('commit')", "Commit patch"),
-        Binding("C,shift+c", "patch_operation('uncommit')", "Uncommit", key_display="Shift+C"),
-        Binding("h", "patch_operation('hide')", "Hide patch"),
-        Binding("H,shift+h", "patch_operation('unhide')", "Unhide patch", key_display="Shift+H"),
-        Binding("delete", "delete_selected", "Delete/discard"),
-        Binding("e", "edit_patch", "Edit patch"),
-        Binding("p", "patch_operation('push')", "Push patch"),
-        Binding("P,shift+p", "patch_operation('pop')", "Pop patch", key_display="Shift+P"),
+        Binding("c", "app.patch_operation('commit')", "Commit patch"),
+        Binding("C,shift+c", "app.patch_operation('uncommit')", "Uncommit", key_display="Shift+C"),
+        Binding("h", "app.patch_operation('hide')", "Hide patch"),
+        Binding(
+            "H,shift+h", "app.patch_operation('unhide')", "Unhide patch", key_display="Shift+H"
+        ),
+        Binding("delete", "app.delete_selected", "Delete/discard"),
+        Binding("e", "app.edit_selected_patch", "Edit patch"),
+        Binding("p", "app.patch_operation('push')", "Push patch"),
+        Binding("P,shift+p", "app.patch_operation('pop')", "Pop patch", key_display="Shift+P"),
         Binding(
             "ctrl+down",
             "move_change_down",
@@ -103,17 +105,8 @@ class LayerTree(Tree[TreeItem]):
     async def action_move_change_up(self) -> None:
         await self.app.run_action("move_change_up")
 
-    async def action_edit_patch(self) -> None:
-        await self.app.run_action("edit_selected_patch")
-
     async def action_create_patch(self) -> None:
         await self.app.run_action("create_patch")
-
-    async def action_delete_selected(self) -> None:
-        await self.app.run_action("delete_selected")
-
-    async def action_patch_operation(self, operation: str) -> None:
-        await self.app.run_action(f"patch_operation('{operation}')")
 
     async def action_apply_selected_change(self) -> None:
         await self.app.run_action("apply_selected_change")

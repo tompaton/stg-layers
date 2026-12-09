@@ -3,7 +3,7 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
-from itertools import groupby, pairwise
+from itertools import groupby
 from operator import itemgetter
 
 from rich.style import Style
@@ -88,6 +88,7 @@ class _HunkRow:
     projected_numbers: tuple[int | None, ...]
     layer: int = 0
     origins: tuple[HunkLocation, ...] = ()
+    removing_layer: int | None = None
 
     @property
     def anchor(self) -> tuple[str, tuple[int | None, ...]]:
@@ -97,18 +98,29 @@ class _HunkRow:
     def is_context(self) -> bool:
         return self.text.startswith(" ")
 
+    @property
+    def edited_columns(self) -> tuple[int, ...]:
+        if self.removing_layer is not None:
+            return self.layer + 1, self.removing_layer + 1
+        if self.numbers and self.text.startswith(("+", "-")):
+            return (self.layer + 1,)
+        return ()
+
     def aligned_with(self, other: _HunkRow) -> tuple[_HunkRow, ...]:
         if not (self.is_context or other.is_context):
             # A line introduced in one layer and removed in another anchors both edits.
             return (self, other) if self.text.startswith("+") else (other, self)
 
+        source, context = (other, self) if self.is_context else (self, other)
+        return (source.with_provenance(context),)
+
+    def with_provenance(self, other: _HunkRow) -> _HunkRow:
         # Matching anchors ensure the two rows agree wherever both supply a number.
         numbers = tuple(
             left if left is not None else right
             for left, right in zip(self.numbers, other.numbers, strict=True)
         )
-        source, context = (other, self) if self.is_context else (self, other)
-        return (replace(source, numbers=numbers, origins=source.origins + context.origins),)
+        return replace(self, numbers=numbers, origins=self.origins + other.origins)
 
 
 @dataclass
@@ -146,23 +158,21 @@ class _HunkBlock:
             for _, _, header, location in (first, *rest):
                 yield header, active_columns, False, location
 
-    def temporary_rows(self) -> Iterator[tuple[int, tuple[int, int]]]:
-        for index, (added, removed) in enumerate(pairwise(self.rows)):
-            if (
-                added.text.startswith("+")
-                and removed.text.startswith("-")
-                and added.anchor == removed.anchor
-            ):
-                layers = added.layer, removed.layer
-                yield index, layers
-                yield index + 1, layers
-
-    def display_rows(self, temporary: dict[int, tuple[int, int]]) -> Iterator[_HunkRow]:
-        for layers, indices in groupby(range(len(self.rows)), key=temporary.get):
-            rows = [self.rows[index] for index in indices]
-            if layers is not None:
-                rows.sort(key=lambda row: row.text.startswith("-"))
-            yield from rows
+    def display_rows(self) -> Iterator[_HunkRow]:
+        index = 0
+        while index < len(self.rows):
+            row = self.rows[index]
+            index += 1
+            if row.text.startswith("+") and index < len(self.rows):
+                following = self.rows[index]
+                if following.text.startswith("-") and row.anchor == following.anchor:
+                    row = replace(
+                        row.with_provenance(following),
+                        text="~" + row.text[1:],
+                        removing_layer=following.layer,
+                    )
+                    index += 1
+            yield row
 
 
 def _anchor_groups(rows: list[_HunkRow]) -> list[tuple[_HunkRow, ...]] | None:
@@ -309,8 +319,7 @@ class FilePreview(DiffTextArea):
         Binding("p", "move_file_layer(False)", "Older layer", priority=True),
     ]
     _header_guides: dict[int, tuple[tuple[int, ...], bool]] | None = None
-    _temporary_rows: frozenset[int] = frozenset()
-    _edited_rows: dict[int, int] | None = None
+    _edited_rows: dict[int, tuple[int, ...]] | None = None
     _selected_column: int | None = None
     _origins: dict[int, tuple[HunkLocation, ...]] | None = None
 
@@ -319,7 +328,6 @@ class FilePreview(DiffTextArea):
 
     def load_text(self, text: str) -> None:
         self._header_guides = None
-        self._temporary_rows = frozenset()
         self._edited_rows = None
         self._selected_column = None
         self._origins = None
@@ -395,23 +403,16 @@ class FilePreview(DiffTextArea):
         lines: list[str] = []
         numbers: dict[int, tuple[int | None, ...]] = {}
         header_guides: dict[int, tuple[tuple[int, ...], bool]] = {}
-        temporary_rows: set[int] = set()
-        edited_rows: dict[int, int] = {}
+        edited_rows: dict[int, tuple[int, ...]] = {}
         origins: dict[int, tuple[HunkLocation, ...]] = {}
         for block in blocks:
             for label, active_columns, is_heading, location in block.header_rows():
                 header_guides[len(lines)] = (active_columns, is_heading)
                 origins[len(lines)] = (location,)
                 lines.append(label)
-            block_temporary = dict(block.temporary_rows())
-            temporary_rows.update(len(lines) + index for index in block_temporary)
-            displayed_rows = list(block.display_rows(block_temporary))
-            edited_rows.update(
-                (index, row.layer + 1)
-                for index, row in enumerate(displayed_rows, len(lines))
-                if row.numbers and row.text.startswith(("+", "-"))
-            )
-            for row in displayed_rows:
+            for row in block.display_rows():
+                if edit_columns := row.edited_columns:
+                    edited_rows[len(lines)] = edit_columns
                 origins[len(lines)] = row.origins
                 if row.numbers:
                     numbers[len(lines)] = row.numbers
@@ -429,12 +430,10 @@ class FilePreview(DiffTextArea):
             or numbers != self._diff_numbers
             or columns != self._number_columns
             or header_guides != self._header_guides
-            or temporary_rows != self._temporary_rows
             or edited_rows != self._edited_rows
             or origins != self._origins
         ):
             self._header_guides = header_guides
-            self._temporary_rows = frozenset(temporary_rows)
             self._edited_rows = edited_rows
             self._origins = origins
             self._load_numbered_text(text, numbers, columns=columns)
@@ -522,9 +521,7 @@ class FilePreview(DiffTextArea):
 
     def _get_diff_line(self, line_index: int) -> Text:
         line = super()._get_diff_line(line_index)
-        if line_index in self._temporary_rows:
-            line.stylize("#7f848e")
-        elif line.plain.startswith("Patch: ") or line.plain in (
+        if line.plain.startswith("Patch: ") or line.plain in (
             "Staged changes",
             "Unstaged changes",
         ):
@@ -532,7 +529,7 @@ class FilePreview(DiffTextArea):
         if (
             self._selected_column is not None
             and self._edited_rows is not None
-            and self._edited_rows.get(line_index) == self._selected_column
+            and self._selected_column in self._edited_rows.get(line_index, ())
         ):
             line.stylize("bold")
         return line

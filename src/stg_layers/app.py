@@ -350,6 +350,7 @@ class StgLayersApp(App[None]):
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[TreeItem]) -> None:
         if event.node is event.control.cursor_node:
             self._show_tree_item(event.node.data)
+            event.control.refresh_bindings()
 
     def _show_tree_item(self, item: TreeItem | None) -> None:
         if item == self._shown_item:
@@ -486,6 +487,8 @@ class StgLayersApp(App[None]):
         self.query_one("#status", Static).update(message)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:
+            return self._check_tree_patch_action(action, parameters)
         if action == "start_search":
             return (
                 isinstance(self.focused, (LayerTree, DiffTextArea))
@@ -499,6 +502,27 @@ class StgLayersApp(App[None]):
         if self._search.active and action in {"refresh_stack", "view_settings"}:
             return False
         return super().check_action(action, parameters)
+
+    def _check_tree_patch_action(self, action: str, parameters: tuple[object, ...]) -> bool:
+        operation = parameters[0] if action == "patch_operation" else action
+        if operation == "uncommit":
+            return True
+        tree = self.query_one("#patch-tree", LayerTree)
+        node = tree.cursor_node
+        item = node.data if node is not None else None
+        if action == "delete_selected" and item is not None and item.is_unstaged:
+            return True
+        patch = self._get_selected_patch()
+        if patch is None:
+            return False
+        if operation in {"commit", "hide"}:
+            return patch.status != PatchStatus.HIDDEN
+        allowed_statuses = {
+            "unhide": (PatchStatus.HIDDEN,),
+            "push": (PatchStatus.UNAPPLIED,),
+            "pop": (PatchStatus.APPLIED, PatchStatus.CURRENT),
+        }
+        return patch.status in allowed_statuses.get(operation, tuple(PatchStatus))
 
     def action_start_search(self) -> None:
         self._search.start()
@@ -1131,7 +1155,11 @@ class StgLayersApp(App[None]):
             )
             if not await self._ensure_repository_ready():
                 return
-            patches = self._require_loaded_patches()
+            patches = tuple(
+                patch
+                for patch in self._require_loaded_patches()
+                if patch.status != PatchStatus.HIDDEN
+            )
             if self.newest_first:
                 patches = tuple(reversed(patches))
             targets = (

@@ -134,10 +134,10 @@ These commands apply when the **tree** is focused.
 | **e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
 | **p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
 | **Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
-| **c** | Patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
+| **c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
 | **Shift+C** | Any, including an empty stack | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
-| **h** | Patch | Hide the patch, unapplying it first if necessary. |
-| **Shift+H** | Patch | Unhide the patch, leaving it unapplied. |
+| **h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
+| **Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
 | **m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name; edit the combined message and select **Update**. Cancelling the message leaves both patches unchanged. |
 | **Delete** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
 
@@ -193,8 +193,7 @@ checks for overlap in a shared version of the file. Overlapping hunks share a
 block when their matching lines establish a clear order. Each layer is labeled
 once per block, above its original hunk headers. Hunks with ambiguous alignment
 appear separately. When an aligned block shows the same line added and then
-removed, both rows are greyed out. Consecutive pairs with the same
-adding and removing layers show their additions grouped before their removals.
+removed, File view shows it once in grey with a `~` prefix.
 
 File view is read-only. Moving the tree selection to another file keeps it open.
 The selected file's layer has a bold line-number column and bold added and

@@ -1601,7 +1601,7 @@ def test_file_view_follows_files_and_closes_for_other_tree_levels() -> None:
             await pilot.press("f")
             assert file_preview.display
             shared_text = file_preview.text
-            older_addition = shared_text.splitlines().index("+b")
+            older_addition = shared_text.splitlines().index("~b")
             current_addition = shared_text.splitlines().index("+c")
             assert str(file_preview.get_line(older_addition).spans[-1].style) == "bold"
             assert str(file_preview.get_line(current_addition).spans[-1].style) == "#98c379"
@@ -1619,7 +1619,7 @@ def test_file_view_follows_files_and_closes_for_other_tree_levels() -> None:
             tree.move_cursor(current)
             await pilot.pause()
             assert file_preview.display and file_preview.text == shared_text
-            assert str(file_preview.get_line(older_addition).spans[-1].style) == "#7f848e"
+            assert str(file_preview.get_line(older_addition).spans[-1].style) == "bold"
             assert str(file_preview.get_line(current_addition).spans[-1].style) == "bold"
             assert not bold_gutter_number(older_addition, 2)
             assert bold_gutter_number(current_addition, 4)
@@ -1692,8 +1692,8 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
             assert tree.cursor_node is older
 
             for layer, addition in (
-                ("current", "+two"),
-                ("staged", "+three"),
+                ("current", "~two"),
+                ("staged", "~three"),
                 ("unstaged", "+four"),
             ):
                 await pilot.press("n")
@@ -1712,12 +1712,12 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
     asyncio.run(run_app())
 
 
-def test_file_view_groups_consecutive_temporary_pairs_for_display() -> None:
-    one = (None, 1, None)
+def test_file_view_collapses_consecutive_temporary_pairs_for_display() -> None:
+    one = (None, 1, 2)
     two = (None, 2, None)
     three = (None, 3, None)
-    added_one = _HunkRow("+one", one, one, layer=0)
-    removed_one = _HunkRow("-one", one, one, layer=1)
+    added_one = _HunkRow("+one", (None, 1, None), one, layer=0)
+    removed_one = _HunkRow("-one", (None, None, 2), one, layer=1)
     added_two = _HunkRow("+two", two, two, layer=0)
     removed_two = _HunkRow("-two", two, two, layer=1)
     added_three = _HunkRow("+three", three, three, layer=0)
@@ -1741,28 +1741,12 @@ def test_file_view_groups_consecutive_temporary_pairs_for_display() -> None:
         ],
         1,
     )
-    temporary = dict(block.temporary_rows())
-
-    assert temporary == {
-        0: (0, 1),
-        1: (0, 1),
-        2: (0, 1),
-        3: (0, 1),
-        4: (1, 2),
-        5: (1, 2),
-        7: (0, 1),
-        8: (0, 1),
-    }
-    assert list(block.display_rows(temporary)) == [
-        added_one,
-        added_two,
-        removed_one,
-        removed_two,
-        later_addition,
-        later_removal,
+    assert list(block.display_rows()) == [
+        _HunkRow("~one", one, one, layer=0, removing_layer=1),
+        _HunkRow("~two", two, two, layer=0, removing_layer=1),
+        _HunkRow("~later", later_numbers, later_numbers, layer=1, removing_layer=2),
         context,
-        added_three,
-        removed_three,
+        _HunkRow("~three", three, three, layer=0, removing_layer=1),
     ]
 
 
@@ -1845,7 +1829,7 @@ def test_file_view_aligns_through_an_intermediate_patch_before_sorting() -> None
         "Patch: edit",
         "Patch: prepend",
     ]
-    assert "+bootstrap\n+one\n+two\n+old doc\n-old doc\n+new doc\n+four" in preview.text
+    assert "+bootstrap\n+one\n+two\n~old doc\n+new doc\n+four" in preview.text
 
 
 def test_file_view_aligns_hunks_and_shows_only_their_line_numbers() -> None:
@@ -1899,13 +1883,12 @@ def test_file_view_aligns_hunks_and_shows_only_their_line_numbers() -> None:
             assert all(
                 line.startswith("@@") for line in headers[staged_header + 1 : staged_header + 3]
             )
-            assert "+replacement\n-replacement" in first_block
+            assert first_block.splitlines().count("~replacement") == 1
             expected = {
                 " original-one": (None, 1, 1, None),
                 "+inserted": (None, 2, 2, None),
                 "-original-two": (None, 3, None, None),
-                "+replacement": (None, None, 3, None),
-                "-replacement": (None, None, 3, None),
+                "~replacement": (None, None, 3, None),
                 " original-three": (None, 4, 4, None),
                 " original-four": (None, 5, 5, 4),
                 "-original-five": (None, 6, 6, None),
@@ -1918,8 +1901,7 @@ def test_file_view_aligns_hunks_and_shows_only_their_line_numbers() -> None:
             }
             lines = preview.text.splitlines()
             for change, color in (
-                ("+replacement", "#7f848e"),
-                ("-replacement", "#7f848e"),
+                ("~replacement", "#7f848e"),
                 ("+inserted", "#98c379"),
                 ("-original-two", "#e06c75"),
                 ("+staged-five", "#98c379"),
@@ -2344,23 +2326,42 @@ def test_ctrl_shortcuts_follow_reversed_tree_direction() -> None:
 
 
 def test_patch_management_shortcuts_and_delete_confirmation() -> None:
+    class PatchRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            return (
+                Patch("hidden", PatchStatus.HIDDEN, "", ()),
+                *super().load_stack(),
+            )
+
     async def run_app() -> None:
-        repository = FixtureRepository()
+        repository = PatchRepository()
         app = StgLayersApp(repository)
         async with app.run_test() as pilot:
             await pilot.pause()
             tree = app.query_one("#patch-tree", Tree)
             tree.focus()
             tree.move_cursor(tree.root.children[2].children[0])
+            await pilot.pause()
+            assert {"c", "e", "h", "shift+p"} <= app.screen.active_bindings.keys()
+            assert "shift+h" not in app.screen.active_bindings
+            assert "p" not in app.screen.active_bindings
             for key in ("c", "shift+c", "h", "shift+h"):
                 await pilot.press(key)
                 await pilot.pause()
+            tree.move_cursor(tree.root.children[2].children[1])
+            await pilot.pause()
+            assert "shift+h" in app.screen.active_bindings
+            assert {"c", "h"}.isdisjoint(app.screen.active_bindings)
+            await pilot.press("c", "h", "shift+h")
+            await pilot.pause()
+            tree.move_cursor(tree.root.children[2].children[0])
+            await pilot.pause()
             name = "types [notes]"
             assert repository.patch_operations == [
                 ("commit", name),
                 ("uncommit", None),
                 ("hide", name),
-                ("unhide", name),
+                ("unhide", "hidden"),
             ]
 
             await pilot.press("delete")
@@ -2385,6 +2386,8 @@ def test_patch_management_shortcuts_and_delete_confirmation() -> None:
             assert not isinstance(app.screen, DeletePatchDialog)
 
             tree.move_cursor(tree.root.children[2].children[0].children[0])
+            await pilot.pause()
+            assert {"c", "e", "h", "shift+h", "delete"}.isdisjoint(app.screen.active_bindings)
             await pilot.press("c", "h", "shift+h", "delete")
             assert len(repository.patch_operations) == 5
 
@@ -3618,6 +3621,10 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
                 assert node.data.is_hunk == (not file_view)
                 assert preview.display and search.has_focus
                 row = preview.cursor_location[0]
+                if file_view and patch is not None:
+                    line = "~" + line[1:]
+                    assert "Patch: older" in preview.text and "Patch: current" in preview.text
+                    assert preview.text.splitlines().count(line) == 1
                 assert preview.document.get_line(row) == line
                 rendered = preview.get_line(row)
                 assert [
@@ -3653,17 +3660,6 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
                     for segment in strip
                     if segment.style and segment.style.bgcolor in search_backgrounds
                 ) == "needle" * line.count("needle")
-                if file_view and patch is not None:
-                    assert "Patch: older" in preview.text and "Patch: current" in preview.text
-                    other_line = next(
-                        index
-                        for index, text in enumerate(preview.text.splitlines())
-                        if text in {"-the needle", "+the needle"} and index != row
-                    )
-                    assert any(
-                        span.style == "black on yellow"
-                        for span in preview.get_line(other_line).spans
-                    )
                 await pilot.press("down")
 
             assert str(count.render()) == "1 / 4"
@@ -5006,8 +5002,11 @@ def test_move_target_patch_order_matches_tree(
             await pilot.press("m")
             dialog = app.screen
             assert isinstance(dialog, MoveTargetDialog)
+            assert any(node.data and node.data.patch_name == "fifth" for node in patch_nodes)
             assert [target.patch_name for target in dialog.targets if target.patch_name] == [
-                node.data.patch_name for node in patch_nodes if node.data and node is not source
+                node.data.patch_name
+                for node in patch_nodes
+                if node.data and node is not source and node.data.patch_name != "fifth"
             ]
             options = dialog.query_one("#move-targets", OptionList)
             expected_default = (
