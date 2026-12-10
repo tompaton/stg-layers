@@ -29,6 +29,7 @@ from stg_layers.git import Git, parse_diff
 from stg_layers.models import (
     ChangeArea,
     Commit,
+    CommitDetails,
     DiffHunk,
     FileChange,
     FileConflict,
@@ -91,8 +92,8 @@ class FixtureRepository:
     def load_history(self) -> tuple[Commit, ...]:
         return ()
 
-    def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]:
-        return ()
+    def load_commit_details(self, oid: str) -> CommitDetails:
+        return CommitDetails("", ())
 
     def conflicting_files(self) -> tuple[FileConflict, ...]:
         if not self.conflicted:
@@ -3742,9 +3743,13 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
         def load_history(self) -> tuple[Commit, ...]:
             return Commit("a" * 40, "Newest commit"), Commit("b" * 40, "Older commit")
 
-        def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]:
+        def load_commit_details(self, oid: str) -> CommitDetails:
             self.loaded_commits.append(oid)
-            return (self._file_change("src/history-only.txt", "old", "history-only content"),)
+            return CommitDetails(
+                f"commit {oid}\nAuthor: Test <test@example.invalid>\nDate:   Today\n\n"
+                "Commit subject\n\nCommit body",
+                (self._file_change("src/history-only.txt", "old", "history-only content"),),
+            )
 
     async def run_app() -> None:
         repository = HistoryRepository()
@@ -3768,6 +3773,8 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             await pilot.pause()
             assert repository.loaded_commits == ["a" * 40]
             preview = app.query_one("#diff-view", DiffTextArea)
+            assert preview.text.startswith(f"commit {'a' * 40}\nAuthor: Test")
+            assert "Commit subject\n\nCommit body\n\ndiff --git" in preview.text
             assert "+history-only content" in preview.text
             file = newest.children[0].children[0]
             tree.reveal_selection(file)
@@ -4299,12 +4306,16 @@ def line_repository(tmp_path: Path) -> StGitRepository:
 def test_repository_history_starts_at_the_stack_base(line_repository: StGitRepository) -> None:
     repository = line_repository
     base = repository.git.head_commit()
-    repository.commands.run("stg", "new", "-m", "Applied patch", "applied")
+    repository.commands.run("stg", "new", "-m", "Applied patch\n\nFull message", "applied")
     assert repository.git.head_commit() != base
+    (patch,) = repository.load_stack()
+    assert patch.commit_header.startswith(f"commit {repository.git.head_commit()}\nAuthor: Test")
+    assert "\nDate:   " in patch.commit_header
+    assert patch.commit_header.endswith("Applied patch\n\nFull message")
     assert repository.load_history() == (Commit(base, "base"),)
     assert any(
         file.path == "src/tracked.txt" and "+line 99" in file.diff_text
-        for file in repository.load_commit_changes(base)
+        for file in repository.load_commit_details(base).files
     )
 
 
@@ -4813,6 +4824,7 @@ def test_preview_keys_move_selected_lines_between_patches(
             await pilot.pause()
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
+            assert preview.text.startswith("commit ") == (scope == "patch")
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
             await pilot.press("d" if toward_newer else "s")
             await pilot.pause()

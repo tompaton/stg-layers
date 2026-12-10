@@ -4,7 +4,15 @@ from rich.text import Text
 from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
-from stg_layers.models import ChangeArea, Commit, FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.models import (
+    ChangeArea,
+    Commit,
+    CommitDetails,
+    FileChange,
+    Patch,
+    PatchStatus,
+    TreeItem,
+)
 from stg_layers.tree_walker import find_selection_node, selected_file_expansion, walk_nodes
 
 
@@ -36,7 +44,7 @@ class TreeBuilder:
         omitted_patch_statuses: tuple[PatchStatus, ...] = (),
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
-        history: tuple[tuple[Commit, tuple[FileChange, ...] | None], ...] = (),
+        history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
     ) -> TreeBuildState:
         tree = self.tree
         old_nodes = walk_nodes(tree.root)
@@ -82,25 +90,26 @@ class TreeBuilder:
     @staticmethod
     def add_history(
         root: TreeNode[TreeItem],
-        history: tuple[tuple[Commit, tuple[FileChange, ...] | None], ...],
+        history: tuple[tuple[Commit, CommitDetails | None], ...],
         *,
         newest_first: bool,
     ) -> None:
         if not history:
             return
         group = root.add(Text("History", style="bold cyan"), data=TreeItem("History", ""))
-        for commit, files in history if newest_first else reversed(history):
+        for commit, details in history if newest_first else reversed(history):
             label = Text.assemble((commit.oid[:12], "cyan"), " ", (commit.subject, "bold"))
             item = TreeItem(f"Commit {label.plain}", "", commit_id=commit.oid)
             node = group.add(label, data=item)
-            if files is not None:
-                TreeBuilder.set_commit_files(node, files)
+            if details is not None:
+                TreeBuilder.set_commit_details(node, details)
 
     @staticmethod
-    def set_commit_files(node: TreeNode[TreeItem], files: tuple[FileChange, ...]) -> None:
+    def set_commit_details(node: TreeNode[TreeItem], details: CommitDetails) -> None:
         assert node.data is not None
+        files = details.files
         diff_text = "\n".join(file.diff_text.rstrip("\n") for file in files if file.diff_text)
-        node.data = replace(node.data, diff_text=diff_text)
+        node.data = replace(node.data, diff_text=diff_text, commit_header=details.header)
         if files:
             TreeBuilder._add_grouped_files(node, files, None, None)
         else:

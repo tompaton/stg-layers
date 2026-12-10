@@ -9,7 +9,7 @@ from unidiff.errors import UnidiffParseError
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import DiffError, RepositoryError
 from stg_layers.git_commands import GitCommands
-from stg_layers.models import Commit, DiffHunk, FileChange, FileConflict, FileStatus
+from stg_layers.models import Commit, CommitDetails, DiffHunk, FileChange, FileConflict, FileStatus
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
 
 _CONFLICT_TYPES = {
@@ -94,6 +94,17 @@ def parse_diff(patch_name: str, output: str) -> tuple[FileChange, ...]:
     return tuple(files)
 
 
+COMMIT_SHOW_FORMAT = "%x00commit %H%nAuthor: %an <%ae>%nDate:   %aD%n%n%B%x00"
+
+
+def parse_commit_details(name: str, output: str) -> CommitDetails:
+    _, separator, rest = output.partition("\0")
+    header, end, diff = rest.partition("\0")
+    if not separator or not end:
+        raise DiffError(f"Missing commit details for {name!r}.")
+    return CommitDetails(header.rstrip("\n"), parse_diff(name, diff.lstrip("\n")))
+
+
 def extract_hunk_diff(file: FileChange, hunk_diff: str) -> str:
     if not any(hunk.diff_text == hunk_diff for hunk in file.hunks):
         raise RepositoryError(f"The selected hunk in {file.path!r} is no longer present.")
@@ -156,11 +167,11 @@ class Git:
         )
         return tuple(Commit(*line.split("\0", 1)) for line in output.split("\n") if line)
 
-    def commit_changes(self, oid: str) -> tuple[FileChange, ...]:
+    def commit_details(self, oid: str) -> CommitDetails:
         output = self._run(
             "git",
             "show",
-            "--format=",
+            f"--format={COMMIT_SHOW_FORMAT}",
             "--patch",
             "--diff-merges=first-parent",
             "--no-color",
@@ -169,7 +180,7 @@ class Git:
             oid,
             "--",
         )
-        return parse_diff(oid, output)
+        return parse_commit_details(oid, output)
 
     def is_ancestor(self, older: str, newer: str) -> bool:
         return (

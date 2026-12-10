@@ -139,7 +139,7 @@ class Search:
             return node, -1
         if item.is_hunk:
             return node, row
-        return Search._patch_preview_position(node, row)
+        return Search._patch_preview_position(node, max(0, row - preview.diff_start))
 
     @staticmethod
     def _patch_preview_position(
@@ -154,17 +154,18 @@ class Search:
         for file in files:
             if file.data is None or not file.data.is_file:
                 continue
-            offset = text.find(file.data.diff_text)
+            offset = text.find(file.data.diff_text.rstrip("\n"))
             if offset < 0:
                 continue
             for hunk in file.children:
                 assert hunk.data is not None
-                offset = text.find(hunk.data.diff_text, offset)
+                hunk_text = hunk.data.diff_text.rstrip("\n")
+                offset = text.find(hunk_text, offset)
                 if offset < 0 or offset > cursor_offset:
                     break
                 if offset > best_offset:
                     best_node, best_offset = hunk, offset
-                offset += len(hunk.data.diff_text)
+                offset += len(hunk_text)
         return (
             (best_node, text.count("\n", best_offset, cursor_offset))
             if best_offset >= 0

@@ -176,6 +176,8 @@ patches, regardless of tree order.
 | **Tab / Shift+Tab** | Any | Move focus back to the tree. |
 
 The preview is read-only. Insertions, deletions, and hunk headers are highlighted.
+Selecting a patch or History commit shows its hash, author, date, and
+full commit message above the diff.
 
 Delete and discard confirmations include a diffstat summary of the selected
 patch, files, hunk, or lines. Long summaries can be scrolled.

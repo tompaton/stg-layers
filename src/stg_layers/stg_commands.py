@@ -34,13 +34,14 @@ class StgCommands:
     def base_commit(self) -> str:
         return self.run("stg", "id", "{base}").strip()
 
-    def show(self, name: str, *, binary: bool = False) -> str:
+    def show(self, name: str, *, binary: bool = False, commit_format: str | None = None) -> str:
         return self.run(
             "stg",
             "show",
             "--patch",
             self._patch_ref(name),
             "--diff-opt=--patch",
+            *((f"--diff-opt=--format={commit_format}",) if commit_format is not None else ()),
             *(("--diff-opt=--binary",) if binary else ()),
             "--diff-opt=--no-color",
             "--diff-opt=--no-ext-diff",

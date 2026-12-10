@@ -10,7 +10,12 @@ from unidiff.errors import UnidiffParseError
 
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import DiffError, RepositoryError
-from stg_layers.git import Git, decode_git_path, parse_diff
+from stg_layers.git import (
+    COMMIT_SHOW_FORMAT,
+    Git,
+    decode_git_path,
+    parse_commit_details,
+)
 from stg_layers.models import Patch, PatchStatus
 from stg_layers.stg_commands import StgCommands
 
@@ -104,10 +109,12 @@ class StGit:
         return self.stg.base_commit()
 
     def load_stack(self) -> tuple[Patch, ...]:
-        return tuple(
-            Patch(name, status, description, parse_diff(name, self.show(name)))
-            for name, status, description in self.series(descriptions=True)
-        )
+        patches = []
+        for name, status, description in self.series(descriptions=True):
+            output = self.stg.show(name, commit_format=COMMIT_SHOW_FORMAT)
+            details = parse_commit_details(name, output)
+            patches.append(Patch(name, status, description, details.files, details.header))
+        return tuple(patches)
 
     def push(self, name: str, *, set_tree: bool = False) -> str:
         with self._mutate():

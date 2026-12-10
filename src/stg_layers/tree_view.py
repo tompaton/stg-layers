@@ -5,7 +5,7 @@ from textual.binding import Binding
 from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
-from stg_layers.models import Commit, FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.models import Commit, CommitDetails, FileChange, Patch, PatchStatus, TreeItem
 from stg_layers.tree_builder import TreeBuilder
 
 SEARCH_MATCH_STYLE = "black on yellow"
@@ -142,7 +142,7 @@ class LayerTree(Tree[TreeItem]):
         omitted_patch_statuses: tuple[PatchStatus, ...] = (),
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
-        history: tuple[tuple[Commit, tuple[FileChange, ...] | None], ...] = (),
+        history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
     ) -> None:
         state = TreeBuilder(self).build(
             patches,

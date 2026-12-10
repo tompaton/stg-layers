@@ -1,4 +1,4 @@
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Literal, Self
 
@@ -96,6 +96,7 @@ class Patch:
     status: PatchStatus
     description: str
     files: tuple[FileChange, ...]
+    commit_header: str = field(default="", compare=False)
 
     @property
     def diff_text(self) -> str:
@@ -106,6 +107,12 @@ class Patch:
 class Commit:
     oid: str
     subject: str
+
+
+@dataclass(frozen=True)
+class CommitDetails:
+    header: str
+    files: tuple[FileChange, ...]
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,7 @@ class TreeItem:
     directory_path: str | None = None
     name_span: tuple[int, int] | None = None
     commit_id: str | None = None
+    commit_header: str = ""
 
     @property
     def is_commit(self) -> bool:
@@ -246,6 +254,7 @@ class TreeItem:
             patch_name=patch_name,
             change_area=change_area,
             name_span=None,
+            commit_header="",
         )
 
     def as_group_selection(self) -> Self:
@@ -289,6 +298,7 @@ class TreeItem:
             diff_text=patch.diff_text,
             patch_name=patch.name,
             name_span=(len(prefix), len(prefix) + len(patch.name)),
+            commit_header=patch.commit_header,
         ), label
 
     @classmethod

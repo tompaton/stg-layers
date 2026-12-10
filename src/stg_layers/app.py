@@ -9,7 +9,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Footer, Header, Input, Static, TextArea, Tree
+from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
@@ -24,7 +24,15 @@ from stg_layers.dialogs import (
 from stg_layers.diff_preview import DiffPreview, DiffTextArea
 from stg_layers.errors import RepositoryError
 from stg_layers.file_preview import FilePreview
-from stg_layers.models import Commit, FileChange, FileConflict, Patch, PatchStatus, TreeItem
+from stg_layers.models import (
+    Commit,
+    CommitDetails,
+    FileChange,
+    FileConflict,
+    Patch,
+    PatchStatus,
+    TreeItem,
+)
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
@@ -58,7 +66,7 @@ class StackReader(Protocol):
 
     def load_history(self) -> tuple[Commit, ...]: ...
 
-    def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]: ...
+    def load_commit_details(self, oid: str) -> CommitDetails: ...
 
     def load_staged_changes(self) -> tuple[FileChange, ...]: ...
 
@@ -236,7 +244,7 @@ class StgLayersApp(App[None]):
         self._shown_item: TreeItem | None = None
         self._search = Search(self)
         self._history: tuple[Commit, ...] = ()
-        self._commit_changes: dict[str, tuple[FileChange, ...]] = {}
+        self._commit_details: dict[str, CommitDetails] = {}
         self._loading_commits: set[str] = set()
         self._loaded_identity: tuple[str | None, str | None] | None = None
         self._loaded_data: (
@@ -353,34 +361,34 @@ class StgLayersApp(App[None]):
     @on(Tree.NodeSelected)
     def on_tree_node_selected(self, event: Tree.NodeSelected[TreeItem]) -> None:
         self._show_tree_item(event.node.data)
-        self._request_commit_changes(event.node.data)
+        self._request_commit_details(event.node.data)
 
     @on(Tree.NodeHighlighted)
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[TreeItem]) -> None:
         if event.node is event.control.cursor_node:
             self._show_tree_item(event.node.data)
-            self._request_commit_changes(event.node.data)
+            self._request_commit_details(event.node.data)
             event.control.refresh_bindings()
 
     @on(Tree.NodeExpanded)
     def on_tree_node_expanded(self, event: Tree.NodeExpanded[TreeItem]) -> None:
-        self._request_commit_changes(event.node.data)
+        self._request_commit_details(event.node.data)
 
-    def _history_entries(self) -> tuple[tuple[Commit, tuple[FileChange, ...] | None], ...]:
-        return tuple((commit, self._commit_changes.get(commit.oid)) for commit in self._history)
+    def _history_entries(self) -> tuple[tuple[Commit, CommitDetails | None], ...]:
+        return tuple((commit, self._commit_details.get(commit.oid)) for commit in self._history)
 
-    def _request_commit_changes(self, item: TreeItem | None) -> None:
+    def _request_commit_details(self, item: TreeItem | None) -> None:
         if item is None or not item.is_commit:
             return
         oid = item.commit_id
         assert oid is not None
-        if oid not in self._commit_changes and oid not in self._loading_commits:
+        if oid not in self._commit_details and oid not in self._loading_commits:
             self._loading_commits.add(oid)
-            self.run_worker(self._load_commit_changes(oid), group="commit-details")
+            self.run_worker(self._load_commit_details(oid), group="commit-details")
 
-    async def _load_commit_changes(self, oid: str) -> None:
+    async def _load_commit_details(self, oid: str) -> None:
         try:
-            files = await asyncio.to_thread(self.repository.load_commit_changes, oid)
+            details = await asyncio.to_thread(self.repository.load_commit_details, oid)
         except RepositoryError as error:
             self._show_status(f"Could not load commit {oid[:12]}: {error}")
             return
@@ -397,15 +405,15 @@ class StgLayersApp(App[None]):
             None,
         )
         if node is not None:
-            self._commit_changes[oid] = files
-            TreeBuilder.set_commit_files(node, files)
+            self._commit_details[oid] = details
+            TreeBuilder.set_commit_details(node, details)
             if node is tree.cursor_node:
                 self._show_tree_item(node.data)
 
     def _show_tree_item(self, item: TreeItem | None) -> None:
         if item == self._shown_item:
             return
-        preview = self.query_one("#diff-view", TextArea)
+        preview = self.query_one("#diff-view", DiffPreview)
         if item is None:
             if not preview.display:
                 self._close_file_preview()
@@ -422,7 +430,7 @@ class StgLayersApp(App[None]):
             self._close_file_preview()
         scroll = preview.scroll_offset
         selection = preview.selection
-        preview.load_text(item.diff_text or "No text diff available.")
+        preview.load_diff(item.diff_text or "No text diff available.", header=item.commit_header)
         if same_selection:
             preview.selection = selection
             preview.scroll_to(scroll.x, scroll.y, animate=False, immediate=True)
@@ -638,16 +646,21 @@ class StgLayersApp(App[None]):
             if (
                 only_if_changed
                 and data == self._loaded_data
+                and self._loaded_data is not None
+                and all(
+                    patch.commit_header == previous.commit_header
+                    for patch, previous in zip(patches, self._loaded_data[0], strict=True)
+                )
                 and identity == self._loaded_identity
                 and history == self._history
             ):
                 return
             self._loaded_data = data
             self._history = history
-            self._commit_changes = {
-                commit.oid: self._commit_changes[commit.oid]
+            self._commit_details = {
+                commit.oid: self._commit_details[commit.oid]
                 for commit in history
-                if commit.oid in self._commit_changes
+                if commit.oid in self._commit_details
             }
             self._loaded_identity = identity
             self.sub_title = self.repository.remote_url or ""

@@ -8,7 +8,15 @@ from stg_layers.change_moves import ChangeMover, ChangeSelection, MoveTarget
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import RepositoryError
 from stg_layers.git import Git, extract_hunk_diff
-from stg_layers.models import Commit, FileChange, FileConflict, FileStatus, Patch, PatchStatus
+from stg_layers.models import (
+    Commit,
+    CommitDetails,
+    FileChange,
+    FileConflict,
+    FileStatus,
+    Patch,
+    PatchStatus,
+)
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
 from stg_layers.stg import StGit
 
@@ -799,8 +807,8 @@ class StGitRepository:
     def load_history(self) -> tuple[Commit, ...]:
         return self.git.recent_commits(self.stg.base_commit(), limit=50)
 
-    def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]:
-        return self.git.commit_changes(oid)
+    def load_commit_details(self, oid: str) -> CommitDetails:
+        return self.git.commit_details(oid)
 
     def load_staged_changes(self) -> tuple[FileChange, ...]:
         return self.git.load_staged_changes()

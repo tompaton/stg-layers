@@ -63,6 +63,7 @@ class DiffTextArea(TextArea):
         self._number_width = 1
         self._search_spans: dict[int, tuple[tuple[int, int], ...]] = {}
         self._active_search_row: int | None = None
+        self.diff_start = 0
         super().__init__(
             "",
             read_only=True,
@@ -74,7 +75,13 @@ class DiffTextArea(TextArea):
         )
 
     def load_text(self, text: str) -> None:
-        self._load_numbered_text(text, diff_line_numbers(text), columns=2)
+        self.load_diff(text)
+
+    def load_diff(self, text: str, *, header: str = "") -> None:
+        prefix = f"{header}\n\n" if header else ""
+        self.diff_start = prefix.count("\n")
+        numbers = {row + self.diff_start: pair for row, pair in diff_line_numbers(text).items()}
+        self._load_numbered_text(prefix + text, numbers, columns=2)
 
     def _load_numbered_text(
         self, text: str, numbers: Mapping[int, tuple[int | None, ...]], *, columns: int
@@ -147,6 +154,8 @@ class DiffTextArea(TextArea):
 
     def _get_diff_line(self, line_index: int) -> Text:
         line = super().get_line(line_index)
+        if line_index < self.diff_start:
+            return line
         for prefixes, style in _DIFF_LINE_STYLES:
             if line.plain.startswith(prefixes):
                 line.stylize(style)
@@ -235,7 +244,7 @@ class DiffPreview(DiffTextArea):
         await self.app.run_action("discard_preview_lines")
 
     def selected_lines(self, item: TreeItem) -> HunkLineSelection:
-        first, last = sorted(self.selection)
+        first, last = sorted(row - self.diff_start for row, _ in self.selection)
         candidates = (
             [(item.require_file_path(), item.diff_text)]
             if item.is_hunk
@@ -251,11 +260,11 @@ class DiffPreview(DiffTextArea):
             hunk_lines = diff.splitlines()
             start = lines.index(hunk_lines[0], offset)
             offset = start + len(hunk_lines)
-            if start <= first[0] <= last[0] < offset:
-                selected = hunk_lines[first[0] - start : last[0] - start + 1]
+            if start <= first <= last < offset:
+                selected = hunk_lines[first - start : last - start + 1]
                 if not any(line.startswith(("+", "-")) for line in selected):
                     raise RepositoryError("Select added or removed lines within one diff hunk.")
-                return HunkLineSelection(path, diff, first[0] - start, last[0] - start)
+                return HunkLineSelection(path, diff, first - start, last - start)
         raise RepositoryError("Select lines within a single diff hunk.")
 
     def _navigate_hunk(self, *, forward: bool) -> None:
