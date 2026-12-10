@@ -9,7 +9,9 @@ from operator import itemgetter
 from rich.style import Style
 from rich.text import Text
 from textual.binding import Binding
+from textual.geometry import Offset
 from textual.strip import Strip
+from textual.widgets import Static
 
 from stg_layers.diff_preview import DiffTextArea, diff_line_numbers
 from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch, TreeItem
@@ -322,6 +324,19 @@ class FilePreview(DiffTextArea):
     _edited_rows: dict[int, tuple[int, ...]] | None = None
     _selected_column: int | None = None
     _origins: dict[int, tuple[HunkLocation, ...]] | None = None
+    _block_starts: tuple[int, ...] = ()
+
+    def __init__(
+        self,
+        *,
+        id: str | None = None,
+        soft_wrap: bool = False,
+        show_line_numbers: bool = True,
+        sticky_header: Static | None = None,
+    ) -> None:
+        self._sticky_header = sticky_header
+        self._shown_sticky_labels: list[tuple[str, str]] = []
+        super().__init__(id=id, soft_wrap=soft_wrap, show_line_numbers=show_line_numbers)
 
     async def action_move_file_layer(self, newer: bool) -> None:
         await self.app.run_action(f"move_file_layer({newer})")
@@ -331,7 +346,9 @@ class FilePreview(DiffTextArea):
         self._edited_rows = None
         self._selected_column = None
         self._origins = None
+        self._block_starts = ()
         super().load_text(text)
+        self.update_sticky_header()
 
     def show_file(
         self,
@@ -409,7 +426,9 @@ class FilePreview(DiffTextArea):
         header_guides: dict[int, tuple[tuple[int, ...], bool]] = {}
         edited_rows: dict[int, tuple[int, ...]] = {}
         origins: dict[int, tuple[HunkLocation, ...]] = {}
+        block_starts: list[int] = []
         for block in blocks:
+            block_starts.append(len(lines))
             for label, active_columns, is_heading, location in block.header_rows():
                 header_guides[len(lines)] = (active_columns, is_heading)
                 origins[len(lines)] = (location,)
@@ -424,11 +443,13 @@ class FilePreview(DiffTextArea):
             lines.append("")
 
         for layer, section in metadata_sections:
+            block_starts.append(len(lines))
             header_guides[len(lines)] = ((layer + 1,), True)
             header_guides[len(lines) + 1] = ((layer + 1,), False)
             lines.extend(section.splitlines())
             lines.append("")
         text = "\n".join(lines[:-1]) or "No changes to this file."
+        self._block_starts = tuple(block_starts)
         if (
             text != self.text
             or numbers != self._diff_numbers
@@ -444,6 +465,49 @@ class FilePreview(DiffTextArea):
         elif selection_changed:
             self._line_cache.clear()
             self.refresh()
+        self.update_sticky_header()
+
+    def _watch_scroll_y(self) -> None:
+        super()._watch_scroll_y()
+        self.update_sticky_header()
+
+    def _watch_show_line_numbers(self) -> None:
+        super()._watch_show_line_numbers()
+        self.update_sticky_header()
+
+    def update_sticky_header(self) -> None:
+        header = self._sticky_header
+        if header is None or not header.is_mounted:
+            return
+        labels = self._sticky_labels() if self.display else []
+        if labels == self._shown_sticky_labels:
+            return
+        self._shown_sticky_labels = labels
+        if labels:
+            header.update(
+                Text("\n", no_wrap=True, overflow="crop").join(
+                    Text.assemble((prefix, "dim"), (label, "bold cyan")) for prefix, label in labels
+                )
+            )
+        header.display = bool(labels)
+
+    def _sticky_labels(self) -> list[tuple[str, str]]:
+        guides = self._header_guides
+        if not guides or not self._block_starts:
+            return []
+        top, _ = self.wrapped_document.offset_to_location(Offset(0, self.scroll_offset.y))
+        block_index = bisect_right(self._block_starts, top) - 1
+        if block_index < 0:
+            return []
+        labels = []
+        row = self._block_starts[block_index]
+        while row < top and row in guides:
+            if guides[row][1]:
+                gutter = self._gutter_text(row, continuation=False)
+                prefix = gutter.rjust(self.gutter_width) if self.show_line_numbers else ""
+                labels.append((prefix, self.document.get_line(row)))
+            row += 1
+        return labels
 
     def hunk_at_cursor(self, selected: TreeItem) -> HunkLocation | None:
         row = self.cursor_location[0]

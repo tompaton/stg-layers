@@ -198,6 +198,14 @@ class StgLayersApp(App[None]):
         height: 1fr;
     }
 
+    #file-sticky-header {
+        height: auto;
+        max-height: 40%;
+        padding: 0 1;
+        overflow: hidden;
+        background: $surface;
+    }
+
     #status {
         height: 1;
         padding: 0 1;
@@ -318,10 +326,14 @@ class StgLayersApp(App[None]):
                     soft_wrap=self._view_settings.word_wrap,
                     show_line_numbers=self._view_settings.show_diff_line_numbers,
                 )
+                sticky_header = Static(id="file-sticky-header")
+                sticky_header.display = False
+                yield sticky_header
                 file_preview = FilePreview(
                     id="file-view",
                     soft_wrap=self._view_settings.word_wrap,
                     show_line_numbers=self._view_settings.show_diff_line_numbers,
+                    sticky_header=sticky_header,
                 )
                 file_preview.display = False
                 yield file_preview
@@ -562,6 +574,7 @@ class StgLayersApp(App[None]):
         file_preview = self.query_one("#file-view", FilePreview)
         restore_focus = file_preview.has_focus
         file_preview.display = False
+        file_preview.update_sticky_header()
         preview = self.query_one("#diff-view", DiffPreview)
         preview.display = True
         if self._shown_item is not None:

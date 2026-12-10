@@ -199,7 +199,8 @@ aligned row shows the numbers supplied by all its hunks, with other cells blank.
 Box-drawing guides connect each hunk heading to its layer's column. File view
 checks for overlap in a shared version of the file. Overlapping hunks share a
 block when their matching lines establish a clear order. Each layer is labeled
-once per block, above its original hunk headers. Hunks with ambiguous alignment
+once per block, above its original hunk headers. As you scroll within a block,
+its change-group labels pin to the top of the preview. Hunks with ambiguous alignment
 appear separately. When an aligned block shows the same line added and then
 removed, File view shows it once in grey with a `~` prefix.
 

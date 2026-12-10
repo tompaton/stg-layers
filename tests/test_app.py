@@ -1506,6 +1506,54 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
     asyncio.run(run_app())
 
 
+def test_file_view_pins_scrolled_off_change_group_labels() -> None:
+    path = "shared.py"
+    diff_header = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n"
+    context = "".join(f" context {index}\n" for index in range(30))
+    patch = parse_diff("older", diff_header + "@@ -1,31 +1,31 @@\n-one\n+two\n" + context)
+    staged = parse_diff(
+        "staged",
+        diff_header
+        + "@@ -1,31 +1,31 @@\n-two\n+three\n"
+        + context
+        + "@@ -70,31 +70,31 @@\n-before\n+after\n"
+        + context,
+    )
+
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test(size=(110, 24)) as pilot:
+            await pilot.pause()
+            preview = app.query_one(FilePreview)
+            header = app.query_one("#file-sticky-header", Static)
+            app.query_one("#diff-view", TextArea).display = False
+            preview.display = True
+            preview.show_file(path, (Patch("older", PatchStatus.APPLIED, "", patch),), staged, ())
+            await pilot.pause()
+            assert not header.display
+            lines = preview.text.splitlines()
+            preview.scroll_to(y=lines.index(" context 10"), animate=False, immediate=True)
+            await pilot.pause()
+            assert header.display
+            labels = str(header.render()).splitlines()
+            assert [line.split("─ ")[-1] for line in labels] == ["Patch: older", "Staged changes"]
+            assert all("╭" in line and "@@" not in line for line in labels)
+            assert (
+                header.content_region.x + labels[0].index("Patch: older")
+                == preview.content_region.x + preview.gutter_width
+            )
+
+            preview.scroll_to(y=lines.index("+after") + 3, animate=False, immediate=True)
+            await pilot.pause()
+            assert str(header.render()).strip().endswith("Staged changes")
+            assert "Patch: older" not in str(header.render())
+            preview.scroll_home(animate=False, immediate=True)
+            await pilot.pause()
+            assert not header.display
+
+    asyncio.run(run_app())
+
+
 def test_file_view_toggles_to_the_hunk_at_the_current_line() -> None:
     class FileViewRepository(FixtureRepository):
         def load_stack(self) -> tuple[Patch, ...]:
