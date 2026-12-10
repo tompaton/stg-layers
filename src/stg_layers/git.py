@@ -9,7 +9,7 @@ from unidiff.errors import UnidiffParseError
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import DiffError, RepositoryError
 from stg_layers.git_commands import GitCommands
-from stg_layers.models import DiffHunk, FileChange, FileConflict, FileStatus
+from stg_layers.models import Commit, DiffHunk, FileChange, FileConflict, FileStatus
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
 
 _CONFLICT_TYPES = {
@@ -141,6 +141,35 @@ class Git:
 
     def head_commit(self) -> str:
         return self.git.rev_parse("HEAD")
+
+    def recent_commits(self, revision: str, *, limit: int) -> tuple[Commit, ...]:
+        output = self._run(
+            "git",
+            "log",
+            f"--max-count={limit}",
+            "--format=%H%x00%s",
+            "--no-color",
+            "--no-notes",
+            "--no-show-signature",
+            revision,
+            "--",
+        )
+        return tuple(Commit(*line.split("\0", 1)) for line in output.split("\n") if line)
+
+    def commit_changes(self, oid: str) -> tuple[FileChange, ...]:
+        output = self._run(
+            "git",
+            "show",
+            "--format=",
+            "--patch",
+            "--diff-merges=first-parent",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            oid,
+            "--",
+        )
+        return parse_diff(oid, output)
 
     def is_ancestor(self, older: str, newer: str) -> bool:
         return (

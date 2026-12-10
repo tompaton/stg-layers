@@ -187,7 +187,7 @@ class Search:
     ) -> Iterator[TreeMatch]:
         for node in iter_nodes(tree.root):
             item = node.data
-            if item is None or item.name_span is None:
+            if item is None or item.name_span is None or item.commit_id is not None:
                 continue
             start, end = item.name_span
             label = str(node.label)
@@ -213,7 +213,7 @@ class Search:
     def _diff_matches(tree: LayerTree, pattern: re.Pattern[str]) -> Iterator[DiffMatch]:
         for node in iter_nodes(tree.root):
             item = node.data
-            if item is None or not item.is_hunk:
+            if item is None or not item.is_hunk or item.commit_id is not None:
                 continue
             for row, line in enumerate(item.diff_text.splitlines()):
                 if line.startswith((" ", "+", "-")):

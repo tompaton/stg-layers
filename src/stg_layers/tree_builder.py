@@ -1,9 +1,10 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
+from rich.text import Text
 from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
-from stg_layers.models import ChangeArea, FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.models import ChangeArea, Commit, FileChange, Patch, PatchStatus, TreeItem
 from stg_layers.tree_walker import find_selection_node, selected_file_expansion, walk_nodes
 
 
@@ -35,6 +36,7 @@ class TreeBuilder:
         omitted_patch_statuses: tuple[PatchStatus, ...] = (),
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
+        history: tuple[tuple[Commit, tuple[FileChange, ...] | None], ...] = (),
     ) -> TreeBuildState:
         tree = self.tree
         old_nodes = walk_nodes(tree.root)
@@ -53,7 +55,9 @@ class TreeBuilder:
             self.add_change_group(tree.root, "unstaged", unstaged)
             self.add_change_group(tree.root, "staged", staged)
             self.add_patch_stack(tree.root, ordered_patches, omitted_patch_statuses)
+            self.add_history(tree.root, history, newest_first=True)
         else:
+            self.add_history(tree.root, history, newest_first=False)
             self.add_patch_stack(tree.root, ordered_patches, omitted_patch_statuses)
             self.add_change_group(tree.root, "staged", staged)
             self.add_change_group(tree.root, "unstaged", unstaged)
@@ -74,6 +78,33 @@ class TreeBuilder:
             selection=selected_node if should_restore_selection else None,
             expansion_states=expansion_states,
         )
+
+    @staticmethod
+    def add_history(
+        root: TreeNode[TreeItem],
+        history: tuple[tuple[Commit, tuple[FileChange, ...] | None], ...],
+        *,
+        newest_first: bool,
+    ) -> None:
+        if not history:
+            return
+        group = root.add(Text("History", style="bold cyan"), data=TreeItem("History", ""))
+        for commit, files in history if newest_first else reversed(history):
+            label = Text.assemble((commit.oid[:12], "cyan"), " ", (commit.subject, "bold"))
+            item = TreeItem(f"Commit {label.plain}", "", commit_id=commit.oid)
+            node = group.add(label, data=item)
+            if files is not None:
+                TreeBuilder.set_commit_files(node, files)
+
+    @staticmethod
+    def set_commit_files(node: TreeNode[TreeItem], files: tuple[FileChange, ...]) -> None:
+        assert node.data is not None
+        diff_text = "\n".join(file.diff_text.rstrip("\n") for file in files if file.diff_text)
+        node.data = replace(node.data, diff_text=diff_text)
+        if files:
+            TreeBuilder._add_grouped_files(node, files, None, None)
+        else:
+            node.allow_expand = False
 
     @staticmethod
     def add_patch_stack(
@@ -180,6 +211,7 @@ class TreeBuilder:
         patch_name: str | None,
         change_area: ChangeArea | None,
     ) -> None:
+        commit_id = parent.data.commit_id if parent.data is not None else None
         for file in directory.files:
             TreeBuilder._add_file(parent, file, patch_name, change_area)
         for name, child in sorted(directory.directories.items()):
@@ -188,7 +220,11 @@ class TreeBuilder:
                 name = f"{name}/{component}"
             path = f"{prefix}/{name}" if prefix else name
             item, label = TreeItem.for_directory(
-                path, display_name=name, patch_name=patch_name, change_area=change_area
+                path,
+                display_name=name,
+                patch_name=patch_name,
+                change_area=change_area,
+                commit_id=commit_id,
             )
             node = parent.add(label, data=item, expand=True)
             TreeBuilder._add_directory_contents(node, child, path, patch_name, change_area)
@@ -200,10 +236,13 @@ class TreeBuilder:
         patch_name: str | None,
         change_area: ChangeArea | None,
     ) -> None:
-        item, label = TreeItem.for_file(file, patch_name=patch_name, change_area=change_area)
+        commit_id = parent.data.commit_id if parent.data is not None else None
+        item, label = TreeItem.for_file(
+            file, patch_name=patch_name, change_area=change_area, commit_id=commit_id
+        )
         file_node = parent.add(label, data=item, expand=False, allow_expand=bool(file.hunks))
         for hunk in file.hunks:
             item, label = TreeItem.for_hunk(
-                file, hunk, patch_name=patch_name, change_area=change_area
+                file, hunk, patch_name=patch_name, change_area=change_area, commit_id=commit_id
             )
             file_node.add(label, data=item, allow_expand=False)

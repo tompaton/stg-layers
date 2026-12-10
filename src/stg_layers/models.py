@@ -103,6 +103,12 @@ class Patch:
 
 
 @dataclass(frozen=True)
+class Commit:
+    oid: str
+    subject: str
+
+
+@dataclass(frozen=True)
 class TreeItem:
     title: str
     diff_text: str
@@ -113,6 +119,11 @@ class TreeItem:
     change_area: ChangeArea | None = None
     directory_path: str | None = None
     name_span: tuple[int, int] | None = None
+    commit_id: str | None = None
+
+    @property
+    def is_commit(self) -> bool:
+        return self.commit_id is not None and not (self.is_file_or_hunk or self.is_directory)
 
     @property
     def is_hunk(self) -> bool:
@@ -170,6 +181,13 @@ class TreeItem:
 
     @property
     def selection_key(self) -> tuple[str | None, ...]:
+        if self.commit_id is not None:
+            return (
+                self.commit_id,
+                self.file_path,
+                self.directory_path,
+                (self.hunk_key or str(self.hunk_index) if self.is_hunk else None),
+            )
         if (
             any((self.change_area, self.patch_name, self.file_path, self.directory_path))
             or self.is_hunk
@@ -187,7 +205,11 @@ class TreeItem:
         return self.selection_key == other.selection_key
 
     def same_context_as(self, other: TreeItem) -> bool:
-        return self.patch_name == other.patch_name and self.change_area == other.change_area
+        return (self.patch_name, self.change_area, self.commit_id) == (
+            other.patch_name,
+            other.change_area,
+            other.commit_id,
+        )
 
     def same_file_as(self, other: TreeItem) -> bool:
         return (
@@ -214,7 +236,9 @@ class TreeItem:
             raise ValueError("Select a patch or change area, not both.")
         if patch_name is None and change_area is None:
             patch_name, change_area = self.patch_name, self.change_area
-        has_identity = any((patch_name, change_area, self.file_path, self.directory_path))
+        has_identity = any(
+            (patch_name, change_area, self.file_path, self.directory_path, self.commit_id)
+        )
         return replace(
             self,
             title="" if has_identity or self.hunk_index is not None else self.title,
@@ -275,16 +299,18 @@ class TreeItem:
         display_name: str | None = None,
         patch_name: str | None = None,
         change_area: ChangeArea | None = None,
+        commit_id: str | None = None,
     ) -> tuple[Self, Text]:
-        cls._section(patch_name, change_area)
+        section = cls._section(patch_name, change_area, commit_id)
         name = display_name or path
         return cls(
-            title=f"{patch_name or change_area} / {path}/",
+            title=f"{section if commit_id else patch_name or change_area} / {path}/",
             diff_text="",
             patch_name=patch_name,
             change_area=change_area,
             directory_path=path,
             name_span=(0, len(name)),
+            commit_id=commit_id,
         ), Text(name, style="white")
 
     @classmethod
@@ -294,8 +320,9 @@ class TreeItem:
         *,
         patch_name: str | None = None,
         change_area: ChangeArea | None = None,
+        commit_id: str | None = None,
     ) -> tuple[Self, Text]:
-        section = cls._section(patch_name, change_area)
+        section = cls._section(patch_name, change_area, commit_id)
         path = (
             f"{file.source_path} -> {file.target_path}"
             if file.status == FileStatus.RENAMED
@@ -314,6 +341,7 @@ class TreeItem:
             file_path=file.path,
             change_area=change_area,
             name_span=(0, len(display_path)),
+            commit_id=commit_id,
         ), label
 
     @classmethod
@@ -324,8 +352,11 @@ class TreeItem:
         *,
         patch_name: str | None = None,
         change_area: ChangeArea | None = None,
+        commit_id: str | None = None,
     ) -> tuple[Self, Text]:
-        item, _label = cls.for_file(file, patch_name=patch_name, change_area=change_area)
+        item, _label = cls.for_file(
+            file, patch_name=patch_name, change_area=change_area, commit_id=commit_id
+        )
         return replace(
             item,
             title=f"{item.title} / hunk {hunk.index + 1}",
@@ -336,7 +367,11 @@ class TreeItem:
         ), Text(hunk.header, style="yellow")
 
     @staticmethod
-    def _section(patch_name: str | None, change_area: ChangeArea | None) -> str:
+    def _section(
+        patch_name: str | None, change_area: ChangeArea | None, commit_id: str | None
+    ) -> str:
+        if commit_id is not None:
+            return f"Commit {commit_id[:12]}"
         if (patch_name is None) == (change_area is None):
             raise ValueError("Select exactly one patch or change area.")
         if patch_name is not None:

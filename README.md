@@ -32,11 +32,17 @@ remote URL, preferring `origin`.
 | --- | --- |
 | Change group | All staged or unstaged files, including files in collapsed directories. Non-ignored untracked files appear as unstaged additions. |
 | Patch | Expands into directories, files, and hunks. Labels show `[status patch-id] title`. |
+| History | Shows up to 50 Git commits beneath the patch stack, with abbreviated IDs and subjects. |
 | Directory | Contains all descendant files. Directory chains without intermediate files are combined, e.g. `src/stg_layers`. |
 | File | Shows its status and insertion/deletion counts, e.g. `app.py [modified] +12-3`. File operations include all its hunks. |
 | Hunk | One text hunk. Hunk operations preserve the other hunks in the file. |
 
-Sections, patches, and directories start expanded; file hunks start collapsed.
+History starts collapsed. Selecting or expanding a commit loads its diff and
+changed files. History appears first in oldest-first order and last in
+newest-first order. History is read-only and is excluded from search and File View.
+
+The working change sections, patch stack, patches, and directories start
+expanded. File hunks start collapsed.
 Patch status markers are:
 
 | Marker | Meaning |

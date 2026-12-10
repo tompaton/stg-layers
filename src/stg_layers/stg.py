@@ -100,6 +100,9 @@ class StGit:
     def show(self, name: str, *, binary: bool = False) -> str:
         return self.stg.show(name, binary=binary)
 
+    def base_commit(self) -> str:
+        return self.stg.base_commit()
+
     def load_stack(self) -> tuple[Patch, ...]:
         return tuple(
             Patch(name, status, description, parse_diff(name, self.show(name)))

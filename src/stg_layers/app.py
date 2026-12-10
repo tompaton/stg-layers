@@ -24,11 +24,12 @@ from stg_layers.dialogs import (
 from stg_layers.diff_preview import DiffPreview, DiffTextArea
 from stg_layers.errors import RepositoryError
 from stg_layers.file_preview import FilePreview
-from stg_layers.models import FileChange, FileConflict, Patch, PatchStatus, TreeItem
+from stg_layers.models import Commit, FileChange, FileConflict, Patch, PatchStatus, TreeItem
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
 from stg_layers.settings import ViewSettings
+from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import next_change_selection, walk_nodes
 
@@ -54,6 +55,10 @@ class StackReader(Protocol):
     def conflicting_files(self) -> tuple[FileConflict, ...]: ...
 
     def load_stack(self) -> tuple[Patch, ...]: ...
+
+    def load_history(self) -> tuple[Commit, ...]: ...
+
+    def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]: ...
 
     def load_staged_changes(self) -> tuple[FileChange, ...]: ...
 
@@ -230,6 +235,9 @@ class StgLayersApp(App[None]):
         self._auto_refresh_done.set()
         self._shown_item: TreeItem | None = None
         self._search = Search(self)
+        self._history: tuple[Commit, ...] = ()
+        self._commit_changes: dict[str, tuple[FileChange, ...]] = {}
+        self._loading_commits: set[str] = set()
         self._loaded_identity: tuple[str | None, str | None] | None = None
         self._loaded_data: (
             tuple[
@@ -345,12 +353,54 @@ class StgLayersApp(App[None]):
     @on(Tree.NodeSelected)
     def on_tree_node_selected(self, event: Tree.NodeSelected[TreeItem]) -> None:
         self._show_tree_item(event.node.data)
+        self._request_commit_changes(event.node.data)
 
     @on(Tree.NodeHighlighted)
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[TreeItem]) -> None:
         if event.node is event.control.cursor_node:
             self._show_tree_item(event.node.data)
+            self._request_commit_changes(event.node.data)
             event.control.refresh_bindings()
+
+    @on(Tree.NodeExpanded)
+    def on_tree_node_expanded(self, event: Tree.NodeExpanded[TreeItem]) -> None:
+        self._request_commit_changes(event.node.data)
+
+    def _history_entries(self) -> tuple[tuple[Commit, tuple[FileChange, ...] | None], ...]:
+        return tuple((commit, self._commit_changes.get(commit.oid)) for commit in self._history)
+
+    def _request_commit_changes(self, item: TreeItem | None) -> None:
+        if item is None or not item.is_commit:
+            return
+        oid = item.commit_id
+        assert oid is not None
+        if oid not in self._commit_changes and oid not in self._loading_commits:
+            self._loading_commits.add(oid)
+            self.run_worker(self._load_commit_changes(oid), group="commit-details")
+
+    async def _load_commit_changes(self, oid: str) -> None:
+        try:
+            files = await asyncio.to_thread(self.repository.load_commit_changes, oid)
+        except RepositoryError as error:
+            self._show_status(f"Could not load commit {oid[:12]}: {error}")
+            return
+        finally:
+            self._loading_commits.discard(oid)
+
+        tree = self.query_one("#patch-tree", LayerTree)
+        node = next(
+            (
+                node
+                for node in walk_nodes(tree.root)
+                if node.data is not None and node.data.is_commit and node.data.commit_id == oid
+            ),
+            None,
+        )
+        if node is not None:
+            self._commit_changes[oid] = files
+            TreeBuilder.set_commit_files(node, files)
+            if node is tree.cursor_node:
+                self._show_tree_item(node.data)
 
     def _show_tree_item(self, item: TreeItem | None) -> None:
         if item == self._shown_item:
@@ -393,7 +443,12 @@ class StgLayersApp(App[None]):
             return
         node = self.query_one("#patch-tree", LayerTree).cursor_node
         item = node.data if node is not None else None
-        if item is None or item.file_path is None or self._loaded_data is None:
+        if (
+            item is None
+            or item.commit_id is not None
+            or item.file_path is None
+            or self._loaded_data is None
+        ):
             return
         self._show_tree_item(item)
         preview = self.query_one("#diff-view", DiffPreview)
@@ -461,7 +516,12 @@ class StgLayersApp(App[None]):
         if not file_preview.display:
             return
         item = self._shown_item
-        if item is None or item.file_path is None or self._loaded_data is None:
+        if (
+            item is None
+            or item.commit_id is not None
+            or item.file_path is None
+            or self._loaded_data is None
+        ):
             self._close_file_preview()
             return
         file_preview.show_file(
@@ -566,17 +626,29 @@ class StgLayersApp(App[None]):
             self._conflict_locked = False
             if not only_if_changed:
                 self._show_status("Loading patch stack and working changes...")
-            patches, staged, unstaged, _ = await asyncio.gather(
+            patches, staged, unstaged, history, _ = await asyncio.gather(
                 asyncio.to_thread(self.repository.load_stack),
                 asyncio.to_thread(self.repository.load_staged_changes),
                 asyncio.to_thread(self.repository.load_unstaged_changes),
+                asyncio.to_thread(self.repository.load_history),
                 asyncio.to_thread(self.repository.refresh_identity),
             )
             data = patches, staged, unstaged
             identity = self.repository.branch, self.repository.remote_url
-            if only_if_changed and data == self._loaded_data and identity == self._loaded_identity:
+            if (
+                only_if_changed
+                and data == self._loaded_data
+                and identity == self._loaded_identity
+                and history == self._history
+            ):
                 return
             self._loaded_data = data
+            self._history = history
+            self._commit_changes = {
+                commit.oid: self._commit_changes[commit.oid]
+                for commit in history
+                if commit.oid in self._commit_changes
+            }
             self._loaded_identity = identity
             self.sub_title = self.repository.remote_url or ""
             self.query_one("#patch-tree", LayerTree).root.set_label(self._repository_label())
@@ -588,6 +660,7 @@ class StgLayersApp(App[None]):
                 omitted_patch_statuses=self._view_settings.omitted_patch_statuses,
                 preferred_selection=preferred_selection,
                 expansion_fallback_path=expansion_fallback_path,
+                history=self._history_entries(),
             )
             self._refresh_file_preview()
             count = len(patches)
@@ -721,6 +794,7 @@ class StgLayersApp(App[None]):
                 *self._loaded_data,
                 newest_first=self.newest_first,
                 omitted_patch_statuses=settings.omitted_patch_statuses,
+                history=self._history_entries(),
             )
             order = "newest first" if self.newest_first else "oldest first"
             self._show_status(f"Showing {order}.")

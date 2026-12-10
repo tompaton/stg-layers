@@ -28,6 +28,7 @@ from stg_layers.file_preview import FilePreview, _align_rows, _HunkBlock, _HunkR
 from stg_layers.git import Git, parse_diff
 from stg_layers.models import (
     ChangeArea,
+    Commit,
     DiffHunk,
     FileChange,
     FileConflict,
@@ -86,6 +87,12 @@ class FixtureRepository:
 
     def refresh_identity(self) -> None:
         pass
+
+    def load_history(self) -> tuple[Commit, ...]:
+        return ()
+
+    def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]:
+        return ()
 
     def conflicting_files(self) -> tuple[FileConflict, ...]:
         if not self.conflicted:
@@ -3726,6 +3733,71 @@ def test_search_starts_after_the_origin(pane: str) -> None:
     asyncio.run(run_app())
 
 
+def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() -> None:
+    class HistoryRepository(FixtureRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.loaded_commits: list[str] = []
+
+        def load_history(self) -> tuple[Commit, ...]:
+            return Commit("a" * 40, "Newest commit"), Commit("b" * 40, "Older commit")
+
+        def load_commit_changes(self, oid: str) -> tuple[FileChange, ...]:
+            self.loaded_commits.append(oid)
+            return (self._file_change("src/history-only.txt", "old", "history-only content"),)
+
+    async def run_app() -> None:
+        repository = HistoryRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            history = tree.root.children[-1]
+            assert str(history.label) == "History"
+            assert history.is_collapsed
+            newest, oldest = history.children
+            assert str(newest.label).endswith("Newest commit")
+            assert str(oldest.label).endswith("Older commit")
+            assert not newest.children and not oldest.children and not repository.loaded_commits
+
+            tree.focus()
+            tree.reveal_selection(newest)
+            newest.expand()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert repository.loaded_commits == ["a" * 40]
+            preview = app.query_one("#diff-view", DiffTextArea)
+            assert "+history-only content" in preview.text
+            file = newest.children[0].children[0]
+            tree.reveal_selection(file)
+            await pilot.pause()
+            await pilot.press("f", "slash")
+            assert preview.display
+            search = app.query_one("#search-input", Input)
+            count = app.query_one("#search-count", Static)
+            search.value = "history-only"
+            await pilot.pause()
+            assert str(count.render()) == "0 / 0"
+            await pilot.press("escape", "tab", "slash")
+            search.value = "history-only"
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert str(count.render()) == "0 / 0"
+            await pilot.press("escape")
+
+            await set_display_order(pilot)
+            await pilot.pause()
+            history = tree.root.children[0]
+            assert [str(node.label) for node in history.children] == [
+                f"{'b' * 12} Older commit",
+                f"{'a' * 12} Newest commit",
+            ]
+            assert tree.cursor_node is not None and tree.cursor_node.data == file.data
+            assert repository.loaded_commits == ["a" * 40]
+
+    asyncio.run(run_app())
+
+
 def test_tree_search_reveals_collapsed_matches_and_respects_view_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4222,6 +4294,18 @@ def line_repository(tmp_path: Path) -> StGitRepository:
     )
     (tmp_path / "other.txt").write_text("other changed\n")
     return StGitRepository.discover(tmp_path)
+
+
+def test_repository_history_starts_at_the_stack_base(line_repository: StGitRepository) -> None:
+    repository = line_repository
+    base = repository.git.head_commit()
+    repository.commands.run("stg", "new", "-m", "Applied patch", "applied")
+    assert repository.git.head_commit() != base
+    assert repository.load_history() == (Commit(base, "base"),)
+    assert any(
+        file.path == "src/tracked.txt" and "+line 99" in file.diff_text
+        for file in repository.load_commit_changes(base)
+    )
 
 
 @pytest.mark.parametrize("stage", [False, True])

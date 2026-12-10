@@ -31,6 +31,9 @@ class StgCommands:
             "stg", "series", *(option for option, enabled in options.items() if enabled)
         )
 
+    def base_commit(self) -> str:
+        return self.run("stg", "id", "{base}").strip()
+
     def show(self, name: str, *, binary: bool = False) -> str:
         return self.run(
             "stg",
