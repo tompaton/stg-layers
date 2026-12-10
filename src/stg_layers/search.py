@@ -175,10 +175,16 @@ class Search:
     def _find_matches(self, query: str, *, from_tree: bool) -> tuple[TreeMatch | DiffMatch, ...]:
         tree = self.app.query_one("#patch-tree", LayerTree)
         pattern = re.compile(re.escape(query), re.IGNORECASE)
+        origin = self._origin
+        applied = (
+            self.app._applied_patch_names()
+            if origin is not None and isinstance(origin.focused, FilePreview)
+            else None
+        )
         matches = (
             self._tree_matches(tree, pattern, search_paths="/" in query)
             if from_tree
-            else self._diff_matches(tree, pattern)
+            else self._diff_matches(tree, pattern, applied=applied)
         )
         return tuple(islice(matches, self.RESULT_LIMIT + 1))
 
@@ -211,10 +217,18 @@ class Search:
                 yield TreeMatch(node, spans)
 
     @staticmethod
-    def _diff_matches(tree: LayerTree, pattern: re.Pattern[str]) -> Iterator[DiffMatch]:
+    def _diff_matches(
+        tree: LayerTree, pattern: re.Pattern[str], *, applied: set[str] | None
+    ) -> Iterator[DiffMatch]:
         for node in iter_nodes(tree.root):
             item = node.data
             if item is None or not item.is_hunk or item.commit_id is not None:
+                continue
+            if (
+                applied is not None
+                and item.patch_name is not None
+                and item.patch_name not in applied
+            ):
                 continue
             for row, line in enumerate(item.diff_text.splitlines()):
                 if line.startswith((" ", "+", "-")):

@@ -185,7 +185,7 @@ patch, files, hunk, or lines. Long summaries can be scrolled.
 ### File preview
 
 With a file or hunk selected, press **f** from the tree or Patch preview to open
-File view. It combines staged, unstaged, and patch changes to that repository
+File view. It combines staged, unstaged, and applied patch changes to that repository
 path. Each hunk is labeled with its source. Hunks are sorted by their new-file
 start line, with ties ordered from the oldest patch through staged and unstaged
 changes. Changes without hunks appear at the end.
@@ -233,7 +233,8 @@ determines what is searched.
 - **Tree** searches patch, directory, and file names in tree order. Include a
   slash to search repository-relative file paths, for example `src/app`.
 - **Patch Preview and File View** search diff hunk text across files and patches,
-  including staged and unstaged changes. Each matching diff line is one result.
+  including staged and unstaged changes. File View searches applied patches.
+  Each matching diff line is one result.
 
 Search respects View Settings and includes items inside collapsed branches.
 Moving to a match expands its branch as needed. Matching text is highlighted in

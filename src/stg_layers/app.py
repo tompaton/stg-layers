@@ -515,9 +515,27 @@ class StgLayersApp(App[None]):
         )
         if index is None:
             return
-        target = index + (-1 if newer == self.newest_first else 1)
-        if 0 <= target < len(file_nodes):
-            tree.reveal_selection(file_nodes[target])
+        candidates = (
+            reversed(file_nodes[:index])
+            if newer == self.newest_first
+            else iter(file_nodes[index + 1 :])
+        )
+        applied = self._applied_patch_names()
+        target = next(
+            (
+                node
+                for node in candidates
+                if node.data is not None
+                and (node.data.change_area or node.data.patch_name in applied)
+            ),
+            None,
+        )
+        if target is not None:
+            tree.reveal_selection(target)
+
+    def _applied_patch_names(self) -> set[str]:
+        patches = self._loaded_data[0] if self._loaded_data is not None else ()
+        return {patch.name for patch in patches if patch.is_applied}
 
     def _refresh_file_preview(self) -> None:
         file_preview = self.query_one("#file-view", FilePreview)

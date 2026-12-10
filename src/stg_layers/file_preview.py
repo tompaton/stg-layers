@@ -344,7 +344,11 @@ class FilePreview(DiffTextArea):
         selected_area: ChangeArea | None = None,
     ) -> None:
         layers: list[tuple[str, str | None, ChangeArea | None, tuple[FileChange, ...]]] = [
-            *((f"Patch: {patch.name}", patch.name, None, patch.files) for patch in patches),
+            *(
+                (f"Patch: {patch.name}", patch.name, None, patch.files)
+                for patch in patches
+                if patch.is_applied
+            ),
             ("Staged changes", None, "staged", staged),
             ("Unstaged changes", None, "unstaged", unstaged),
         ]

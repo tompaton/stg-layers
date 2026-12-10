@@ -99,6 +99,10 @@ class Patch:
     commit_header: str = field(default="", compare=False)
 
     @property
+    def is_applied(self) -> bool:
+        return self.status in {PatchStatus.APPLIED, PatchStatus.CURRENT}
+
+    @property
     def diff_text(self) -> str:
         return "\n".join(file.diff_text.rstrip("\n") for file in self.files)
 

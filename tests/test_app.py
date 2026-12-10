@@ -1445,6 +1445,12 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
                     "",
                     (self._file_change("other.py", "unrelated before", "unrelated after"),),
                 ),
+                Patch(
+                    "queued",
+                    PatchStatus.UNAPPLIED,
+                    "",
+                    (self._file_change(path, "queued before", "queued after"),),
+                ),
             )
 
     async def run_app() -> None:
@@ -1469,15 +1475,14 @@ def test_file_view_combines_patch_hunks_and_keeps_patch_actions_separate(from_tr
             assert [section.splitlines()[0] for section in sections] == [
                 "Patch: older",
                 "Patch: newer",
-                "Patch: hidden",
                 "Staged changes",
                 "Unstaged changes",
                 "Patch: older",
             ]
             assert "+older after" in sections[0]
-            assert "+staged after" in sections[3]
-            assert "+unstaged after" in sections[4]
-            assert "@@ -20 +21 @@\n-before second\n+after second" in sections[5]
+            assert "+staged after" in sections[2]
+            assert "+unstaged after" in sections[3]
+            assert "@@ -20 +21 @@\n-before second\n+after second" in sections[4]
             assert "unrelated" not in file_preview.text
 
             row = file_preview.text.splitlines().index("-newer before")
@@ -1669,6 +1674,9 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
                     (self._file_change("different", "before", "after"),),
                 ),
                 Patch("current", PatchStatus.CURRENT, "", (self._file_change(path, "one", "two"),)),
+                Patch(
+                    "queued", PatchStatus.UNAPPLIED, "", (self._file_change(path, "two", "queue"),)
+                ),
             )
 
         def load_staged_changes(self) -> tuple[FileChange, ...]:
@@ -3562,7 +3570,7 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
             )
 
     config = tmp_path / "config.toml"
-    ViewSettings(show_hidden=False, show_unapplied=False).save(config)
+    ViewSettings(show_hidden=file_view, show_unapplied=file_view).save(config)
 
     async def run_app() -> None:
         app = StgLayersApp(SearchRepository(), config_path=config)
