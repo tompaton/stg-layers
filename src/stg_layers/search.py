@@ -30,6 +30,9 @@ class SearchOrigin:
     preview: DiffTextArea
     selection: Selection
     preview_scroll: Offset
+    search_node: TreeNode[TreeItem] | None
+    search_row: int
+    tree_order: dict[TreeNode[TreeItem], int]
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,7 @@ class Search:
         preview = self.app.query_one("#file-view", FilePreview)
         if not preview.display:
             preview = self.app.query_one("#diff-view", DiffPreview)
+        search_node, search_row = self._starting_position(focused, tree, preview)
         self._origin = SearchOrigin(
             focused,
             tree.cursor_node,
@@ -96,6 +100,9 @@ class Search:
             preview,
             preview.selection,
             preview.scroll_offset,
+            search_node,
+            search_row,
+            {node: index for index, node in enumerate(iter_nodes(tree.root))},
         )
         self.app.query_one("#status", Static).display = False
         self.app.query_one("#search-bar", Horizontal).display = True
@@ -104,6 +111,65 @@ class Search:
 
     def focus(self) -> None:
         self.app.screen.set_focus(self.app.query_one("#search-input", Input))
+
+    @staticmethod
+    def _starting_position(
+        focused: LayerTree | DiffTextArea, tree: LayerTree, preview: DiffTextArea
+    ) -> tuple[TreeNode[TreeItem] | None, int]:
+        node = tree.cursor_node
+        if isinstance(focused, LayerTree) or node is None or node.data is None:
+            return node, -1
+        item = node.data
+        row = preview.cursor_location[0]
+        if isinstance(preview, FilePreview):
+            location = preview.hunk_at_cursor(item)
+            if location is not None:
+                hunk = next(
+                    (
+                        child
+                        for child in iter_nodes(tree.root)
+                        if child.data is not None
+                        and child.data.file_path == item.file_path
+                        and location.matches(child.data)
+                    ),
+                    None,
+                )
+                if hunk is not None:
+                    return hunk, location.row
+            return node, -1
+        if item.is_hunk:
+            return node, row
+        return Search._patch_preview_position(node, row)
+
+    @staticmethod
+    def _patch_preview_position(
+        node: TreeNode[TreeItem], row: int
+    ) -> tuple[TreeNode[TreeItem], int]:
+        item = node.data
+        assert item is not None
+        text = item.diff_text
+        cursor_offset = sum(len(line) for line in text.splitlines(keepends=True)[:row])
+        best_node, best_offset = node, -1
+        files = (node,) if item.is_file else iter_nodes(node)
+        for file in files:
+            if file.data is None or not file.data.is_file:
+                continue
+            offset = text.find(file.data.diff_text)
+            if offset < 0:
+                continue
+            for hunk in file.children:
+                assert hunk.data is not None
+                offset = text.find(hunk.data.diff_text, offset)
+                if offset < 0 or offset > cursor_offset:
+                    break
+                if offset > best_offset:
+                    best_node, best_offset = hunk, offset
+                offset += len(hunk.data.diff_text)
+        return (
+            (best_node, text.count("\n", best_offset, cursor_offset))
+            if best_offset >= 0
+            else (node, -1)
+        )
 
     def _find_matches(self, query: str, *, from_tree: bool) -> tuple[TreeMatch | DiffMatch, ...]:
         tree = self.app.query_one("#patch-tree", LayerTree)
@@ -190,8 +256,23 @@ class Search:
         )
         self._truncated = len(results) > self.RESULT_LIMIT
         self._results = results[: self.RESULT_LIMIT]
-        self._current_index = 0 if self._results else None
+        self._current_index = self._starting_index(origin)
         self._show_current_match()
+
+    def _starting_index(self, origin: SearchOrigin) -> int | None:
+        if not self._results:
+            return None
+        ranks = origin.tree_order
+        start = ranks.get(origin.search_node, -1), origin.search_row
+        return next(
+            (
+                index
+                for index, match in enumerate(self._results)
+                if (ranks.get(match.node, -1), match.row if isinstance(match, DiffMatch) else -1)
+                > start
+            ),
+            0,
+        )
 
     def move(self, step: int) -> None:
         self._flush_query()

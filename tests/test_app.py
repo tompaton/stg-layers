@@ -3546,13 +3546,10 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
             )
 
         def load_staged_changes(self) -> tuple[FileChange, ...]:
-            return (
-                self._file_change("origin.py", "old", "new"),
-                self._file_change("index.py", "old", "staged needle needle"),
-            )
+            return (self._file_change("index.py", "old", "staged needle needle"),)
 
         def load_unstaged_changes(self) -> tuple[FileChange, ...]:
-            return parse_diff(
+            return (self._file_change("origin.py", "old", "now"),) + parse_diff(
                 "unstaged",
                 "diff --git a/working.py b/working.py\n"
                 "--- a/working.py\n"
@@ -3680,6 +3677,51 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
                 span.style in ("black on yellow", "bold black on bright_yellow")
                 for span in preview.get_line(row).spans
             )
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("pane", ["tree", "patch", "file"])
+def test_search_starts_after_the_origin(pane: str) -> None:
+    fixture = FixtureRepository()
+    files = parse_diff(
+        "search origin",
+        "diff --git a/first.search b/first.search\n--- a/first.search\n+++ b/first.search\n"
+        "@@ -1 +1,2 @@\n-needle old\n+needle first\n+needle second\n",
+    )
+    repository = MutableFixtureRepository(
+        staged=(*files, fixture._file_change("second.search", "old", "new"))
+    )
+
+    async def run_app() -> None:
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            first, second = tree.root.children[1].children
+            tree.focus()
+            tree.move_cursor(first)
+            await pilot.pause()
+            if pane == "file":
+                await pilot.press("f")
+            elif pane == "patch":
+                app.action_focus_preview()
+                await pilot.pause()
+            preview = app.focused
+            if isinstance(preview, DiffTextArea):
+                preview.move_cursor((preview.text.splitlines().index("+needle first"), 0))
+            await pilot.press("slash")
+            app.query_one("#search-input", Input).value = ".search" if pane == "tree" else "needle"
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            count = app.query_one("#search-count", Static)
+            if isinstance(preview, DiffTextArea):
+                assert str(count.render()) == "3 / 3"
+                assert preview.document.get_line(preview.cursor_location[0]) == "+needle second"
+            else:
+                assert str(count.render()) == "2 / 2"
+                assert tree.cursor_node is second
+            await pilot.press("down")
+            assert str(count.render()) == ("1 / 2" if pane == "tree" else "1 / 3")
 
     asyncio.run(run_app())
 

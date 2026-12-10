@@ -234,7 +234,8 @@ search scrolls to give the match surrounding context when it falls outside the
 middle third of the viewport.
 
 The status area shows the current match and total. Search keeps the first 100
-results and shows **100+** when there are more.
+results and shows **100+** when there are more. Search starts at the next result
+after the starting selection or diff line, wrapping to the first result as needed.
 
 | Key | Action |
 | --- | --- |
