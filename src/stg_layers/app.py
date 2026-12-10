@@ -557,6 +557,8 @@ class StgLayersApp(App[None]):
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:
             return self._check_tree_patch_action(action, parameters)
+        if action in {"toggle_file_view", "choose_move_target"}:
+            return self._check_view_or_move_action(action, parameters)
         if action == "start_search":
             return (
                 isinstance(self.focused, (LayerTree, DiffTextArea))
@@ -571,13 +573,33 @@ class StgLayersApp(App[None]):
             return False
         return super().check_action(action, parameters)
 
+    def _check_view_or_move_action(self, action: str, parameters: tuple[object, ...]) -> bool:
+        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        item = node.data if node is not None else None
+        if action == "toggle_file_view":
+            return self.query_one("#file-view", FilePreview).display or bool(
+                item and item.commit_id is None and item.is_file_or_hunk
+            )
+        from_preview = bool(parameters and parameters[0])
+        if from_preview:
+            item = self._shown_item
+        return bool(
+            item
+            and (item.patch_name or item.change_area)
+            and (
+                item.is_patch or item.is_file_or_hunk or (item.is_change_group and not from_preview)
+            )
+        )
+
     def _check_tree_patch_action(self, action: str, parameters: tuple[object, ...]) -> bool:
         operation = parameters[0] if action == "patch_operation" else action
-        if operation == "uncommit":
-            return True
         tree = self.query_one("#patch-tree", LayerTree)
         node = tree.cursor_node
         item = node.data if node is not None else None
+        if operation == "uncommit":
+            return bool(
+                item and item.is_commit and self._history and item.commit_id == self._history[0].oid
+            )
         if action == "delete_selected" and item is not None and item.is_unstaged:
             return True
         patch = self._get_selected_patch()

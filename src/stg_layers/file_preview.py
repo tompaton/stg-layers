@@ -314,7 +314,7 @@ class FilePreview(DiffTextArea):
     """Read-only changes to one path across patches and local changes."""
 
     BINDINGS = [
-        Binding("f", "toggle_file_view", "Patch view", priority=True),
+        Binding("f", "app.toggle_file_view", "Patch view", priority=True),
         Binding("n", "move_file_layer(True)", "Newer layer", priority=True),
         Binding("p", "move_file_layer(False)", "Older layer", priority=True),
     ]

@@ -97,7 +97,7 @@ These commands apply when the **tree** is focused.
 | Key | Selected item | Action |
 | --- | --- | --- |
 | **Enter** | Unstaged/Staged group, directory, file, or hunk | Stage/Unstage the selection. |
-| **m** | Group, directory, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or any other patch. Groups and directories move all contained files. Select **Move** to confirm or **Cancel** to leave changes in place. |
+| **m** | Staged or Unstaged group, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or another patch. Selecting a group moves all its files. Select **Move** to confirm or **Cancel** to leave changes in place. |
 | **Delete** | Unstaged group, directory, file, or hunk | Confirm, then discard the selection. Tracked files are restored from the index; untracked files are removed. Staged changes are preserved. **Discard cannot be undone.** |
 
 After Enter on a file or hunk, selection advances within the source group.
@@ -141,7 +141,7 @@ These commands apply when the **tree** is focused.
 | **p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
 | **Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
 | **c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
-| **Shift+C** | Any, including an empty stack | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
+| **Shift+C** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
 | **h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
 | **Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
 | **m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name; edit the combined message and select **Update**. Cancelling the message leaves both patches unchanged. |

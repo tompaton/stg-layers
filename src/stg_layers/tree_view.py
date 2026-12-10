@@ -17,8 +17,8 @@ class LayerTree(Tree[TreeItem]):
     _active_search_node: TreeNode[TreeItem] | None = None
 
     BINDINGS = [
-        Binding("f", "toggle_file_view", "File view"),
-        Binding("m", "choose_move_target", "Move to…", priority=True),
+        Binding("f", "app.toggle_file_view", "File view"),
+        Binding("m", "app.choose_move_target(False)", "Move to…", priority=True),
         Binding(
             "enter",
             "apply_selected_change",
@@ -88,16 +88,10 @@ class LayerTree(Tree[TreeItem]):
                 label.stylize(highlight, offset + start, offset + end)
         return label
 
-    async def action_toggle_file_view(self) -> None:
-        await self.app.run_action("toggle_file_view")
-
     async def on_click(self, event: events.Click) -> None:
         if await self.app.run_action("cancel_search"):
             event.prevent_default()
             event.stop()
-
-    async def action_choose_move_target(self) -> None:
-        await self.app.run_action("choose_move_target(False)")
 
     async def action_move_change_down(self) -> None:
         await self.app.run_action("move_change_down")

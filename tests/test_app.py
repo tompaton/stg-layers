@@ -2367,7 +2367,6 @@ def test_patch_management_shortcuts_and_delete_confirmation() -> None:
             name = "types [notes]"
             assert repository.patch_operations == [
                 ("commit", name),
-                ("uncommit", None),
                 ("hide", name),
                 ("unhide", "hidden"),
             ]
@@ -2377,15 +2376,15 @@ def test_patch_management_shortcuts_and_delete_confirmation() -> None:
             summary = app.screen.query_one("#delete-stat", VerticalScroll).query_one(Static)
             assert "types [notes].txt" in str(summary.render())
             assert "1 insertion(+)" in str(summary.render())
-            assert len(repository.patch_operations) == 4
+            assert len(repository.patch_operations) == 3
             await pilot.click("#cancel-delete")
             await pilot.pause()
-            assert len(repository.patch_operations) == 4
+            assert len(repository.patch_operations) == 3
 
             await pilot.press("delete")
             await pilot.press("escape")
             await pilot.pause()
-            assert len(repository.patch_operations) == 4
+            assert len(repository.patch_operations) == 3
 
             await pilot.press("delete")
             await pilot.click("#confirm-delete")
@@ -2396,14 +2395,8 @@ def test_patch_management_shortcuts_and_delete_confirmation() -> None:
             tree.move_cursor(tree.root.children[2].children[0].children[0])
             await pilot.pause()
             assert {"c", "e", "h", "shift+h", "delete"}.isdisjoint(app.screen.active_bindings)
-            await pilot.press("c", "h", "shift+h", "delete")
-            assert len(repository.patch_operations) == 5
-
-            # Uncommit does not require a patch selection.
-            await pilot.press("shift+c")
-            await pilot.pause()
-            assert repository.patch_operations[-1] == ("uncommit", None)
-            assert len(repository.patch_operations) == 6
+            await pilot.press("c", "h", "shift+h", "delete", "shift+c")
+            assert len(repository.patch_operations) == 4
 
     asyncio.run(run_app())
 
@@ -3776,12 +3769,14 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             await pilot.pause()
             assert repository.loaded_commits == ["a" * 40]
             preview = app.query_one("#diff-view", DiffTextArea)
+            assert "shift+c" in app.screen.active_bindings
             assert preview.text.startswith(f"commit {'a' * 40}\nAuthor: Test")
             assert "Commit subject\n\nCommit body\n\ndiff --git" in preview.text
             assert "+history-only content" in preview.text
             file = newest.children[0].children[0]
             tree.reveal_selection(file)
             await pilot.pause()
+            assert {"f", "m"}.isdisjoint(app.screen.active_bindings)
             await pilot.press("f", "slash")
             assert preview.display
             search = app.query_one("#search-input", Input)
@@ -3804,6 +3799,20 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             ]
             assert tree.cursor_node is not None and tree.cursor_node.data == file.data
             assert repository.loaded_commits == ["a" * 40]
+            tree.focus()
+            await pilot.pause()
+            assert "shift+c" not in app.screen.active_bindings
+            tree.reveal_selection(history.children[0])
+            await pilot.pause()
+            assert "shift+c" not in app.screen.active_bindings
+            await pilot.press("shift+c")
+            assert repository.patch_operations == []
+            tree.reveal_selection(history.children[1])
+            await pilot.pause()
+            assert "shift+c" in app.screen.active_bindings
+            await pilot.press("shift+c")
+            await pilot.pause()
+            assert repository.patch_operations == [("uncommit", None)]
 
     asyncio.run(run_app())
 
@@ -4912,7 +4921,36 @@ def test_preview_delete_discards_lines_from_staged_or_patch(
     asyncio.run(run_app())
 
 
-@pytest.mark.parametrize("scope", ["group", "directory", "file", "hunk", "lines"])
+def test_file_view_and_move_bindings_follow_tree_selection() -> None:
+    fixture = FixtureRepository()
+    changes = (fixture._file_change("src/file.py", "old", "new"),)
+
+    async def run_app() -> None:
+        app = StgLayersApp(MutableFixtureRepository(staged=changes, unstaged=changes))
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            unstaged, staged, stack = tree.root.children
+            directory = staged.children[0]
+            file = directory.children[0]
+            tree.focus()
+            for node, expected in (
+                (stack, set()),
+                (stack.children[0], {"m"}),
+                (staged, {"m"}),
+                (unstaged, {"m"}),
+                (directory, set()),
+                (file, {"f", "m"}),
+                (file.children[0], {"f", "m"}),
+            ):
+                tree.reveal_selection(node)
+                await pilot.pause()
+                assert {"f", "m"} & app.screen.active_bindings.keys() == expected
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("scope", ["group", "file", "hunk", "lines"])
 @pytest.mark.parametrize("source", ["unstaged", "staged"])
 def test_move_target_picker_moves_captured_selection(
     line_repository: StGitRepository, scope: str, source: ChangeArea
@@ -4936,13 +4974,11 @@ def test_move_target_picker_moves_captured_selection(
                 and (
                     node.data.is_change_group
                     if scope == "group"
-                    else node.data.is_directory
-                    if scope == "directory"
                     else node.data.is_hunk
                     if scope == "hunk"
                     else node.data.is_file
                 )
-                and (scope in ("group", "directory") or node.data.file_path == "src/tracked.txt")
+                and (scope == "group" or node.data.file_path == "src/tracked.txt")
             )
             parent = node.parent
             while parent is not None:
@@ -4973,7 +5009,7 @@ def test_move_target_picker_moves_captured_selection(
             await pilot.pause()
             patch = repository.load_stack()[0]
             assert "+new 10" in patch.diff_text
-            assert ("+new 70" in patch.diff_text) == (scope in ("group", "directory", "file"))
+            assert ("+new 70" in patch.diff_text) == (scope in ("group", "file"))
             assert ("+other changed" in patch.diff_text) == (scope == "group")
             assert (repository.root / "src/tracked.txt").read_bytes() == before
             assert ("-line 10" in patch.diff_text) == (scope != "lines")
