@@ -3741,7 +3741,10 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             self.loaded_commits: list[str] = []
 
         def load_history(self) -> tuple[Commit, ...]:
-            return Commit("a" * 40, "Newest commit"), Commit("b" * 40, "Older commit")
+            return (
+                Commit("a" * 40, "Newest commit", "HEAD -> main, origin/main"),
+                Commit("b" * 40, "Older commit"),
+            )
 
         def load_commit_details(self, oid: str) -> CommitDetails:
             self.loaded_commits.append(oid)
@@ -3797,7 +3800,7 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             history = tree.root.children[0]
             assert [str(node.label) for node in history.children] == [
                 f"{'b' * 12} Older commit",
-                f"{'a' * 12} Newest commit",
+                f"{'a' * 12} (HEAD -> main, origin/main) Newest commit",
             ]
             assert tree.cursor_node is not None and tree.cursor_node.data == file.data
             assert repository.loaded_commits == ["a" * 40]
@@ -4306,13 +4309,16 @@ def line_repository(tmp_path: Path) -> StGitRepository:
 def test_repository_history_starts_at_the_stack_base(line_repository: StGitRepository) -> None:
     repository = line_repository
     base = repository.git.head_commit()
+    branch = repository.git.current_branch()
+    assert repository.load_history() == (Commit(base, "base", f"HEAD -> {branch}"),)
+    repository.git.git.run("git", "update-ref", "refs/remotes/origin/main", base)
     repository.commands.run("stg", "new", "-m", "Applied patch\n\nFull message", "applied")
     assert repository.git.head_commit() != base
     (patch,) = repository.load_stack()
     assert patch.commit_header.startswith(f"commit {repository.git.head_commit()}\nAuthor: Test")
     assert "\nDate:   " in patch.commit_header
     assert patch.commit_header.endswith("Applied patch\n\nFull message")
-    assert repository.load_history() == (Commit(base, "base"),)
+    assert repository.load_history() == (Commit(base, "base", "origin/main"),)
     assert any(
         file.path == "src/tracked.txt" and "+line 99" in file.diff_text
         for file in repository.load_commit_details(base).files

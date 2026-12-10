@@ -107,6 +107,7 @@ class Patch:
 class Commit:
     oid: str
     subject: str
+    decorations: str = ""
 
 
 @dataclass(frozen=True)

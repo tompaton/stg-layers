@@ -98,7 +98,12 @@ class TreeBuilder:
             return
         group = root.add(Text("History", style="bold cyan"), data=TreeItem("History", ""))
         for commit, details in history if newest_first else reversed(history):
-            label = Text.assemble((commit.oid[:12], "cyan"), " ", (commit.subject, "bold"))
+            label = Text()
+            label.append(commit.oid[:12], style="cyan")
+            if commit.decorations:
+                label.append(f" ({commit.decorations})", style="green")
+            label.append(" ")
+            label.append(commit.subject, style="bold")
             item = TreeItem(f"Commit {label.plain}", "", commit_id=commit.oid)
             node = group.add(label, data=item)
             if details is not None:

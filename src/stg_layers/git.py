@@ -158,14 +158,15 @@ class Git:
             "git",
             "log",
             f"--max-count={limit}",
-            "--format=%H%x00%s",
+            "--format=%H%x00%s%x00%D",
+            "--decorate=short",
             "--no-color",
             "--no-notes",
             "--no-show-signature",
             revision,
             "--",
         )
-        return tuple(Commit(*line.split("\0", 1)) for line in output.split("\n") if line)
+        return tuple(Commit(*line.split("\0", 2)) for line in output.split("\n") if line)
 
     def commit_details(self, oid: str) -> CommitDetails:
         output = self._run(
