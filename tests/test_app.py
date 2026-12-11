@@ -3507,9 +3507,18 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
             await pilot.press("space")
             menu = app.screen
             assert isinstance(menu, CommandMenu)
-            assert {command.key for command in menu.commands} == {"m", "p", "P", "e", "h", "H", "c"}
+            assert {command.key for command in menu.commands} == {
+                "m",
+                "p",
+                "P",
+                "e",
+                "h",
+                "H",
+                "c",
+                "d",
+            }
             enabled = {command.key for command in menu.commands if command.enabled}
-            assert enabled == {"m", "P", "e", "h", "c"}
+            assert enabled == {"m", "P", "e", "h", "c", "d"}
             await pilot.press("p")
             assert app.screen is menu
             await pilot.press("e")
@@ -3539,6 +3548,61 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
             await pilot.press("space", "m")
             assert isinstance(app.screen, MoveTargetDialog)
             assert app.screen.description.startswith("selected lines of ")
+
+    asyncio.run(run_app())
+
+
+def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
+    async def run_app() -> None:
+        repository = FixtureRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            tree.focus()
+            tree.reveal_selection(tree.root.children[2].children[0])
+            await pilot.pause()
+            await pilot.press("space", "d")
+            assert isinstance(app.screen, DeletePatchDialog)
+            await pilot.press("escape")
+            assert repository.patch_operations == []
+
+            tree.reveal_selection(tree.root.children[0].children[0])
+            await pilot.pause()
+            await pilot.press("space", "d")
+            assert isinstance(app.screen, DiscardChangesDialog)
+            await pilot.press("escape")
+            assert repository.actions == []
+
+            app.action_focus_preview()
+            await pilot.pause()
+            preview = app.query_one("#diff-view", DiffTextArea)
+            preview.move_cursor((0, 0))
+            await pilot.press("space", "l", "d")
+            assert isinstance(app.screen, CommandMenu)
+            assert app.screen.menu_title.startswith("Selection")
+            await pilot.press("escape")
+            row = preview.text.splitlines().index("+new unstaged")
+            preview.move_cursor((row, 0))
+            selection = preview.selection
+            await pilot.press("space", "l")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            assert [command.label for command in menu.commands] == [
+                "Stage lines",
+                "Discard unstaged lines…",
+            ]
+            await pilot.press("escape")
+            assert app.screen is menu and menu.menu_title.startswith("Selection")
+            await pilot.press("escape")
+            assert app.focused is preview and preview.selection == selection
+
+            await pilot.press("space", "d")
+            assert isinstance(app.screen, DiscardChangesDialog)
+            await pilot.press("escape")
+            assert repository.actions == []
+            await pilot.press("space", "l", "enter")
+            assert repository.actions == [("stage_lines", "unstaged.py", 2)]
 
     asyncio.run(run_app())
 

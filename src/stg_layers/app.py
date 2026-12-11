@@ -618,6 +618,10 @@ class StgLayersApp(App[None]):
         if item.commit_id is not None:
             return (("u", "Uncommit", "patch_operation('uncommit')"),) if item.is_commit else ()
         move = ("m", "Move to…", f"choose_move_target({from_preview})")
+        line_actions = (
+            ("l", "Move lines…", "line_menu"),
+            ("d", "Discard selected lines…", "discard_preview_lines"),
+        )
         if item.is_patch:
             return (
                 move,
@@ -627,6 +631,7 @@ class StgLayersApp(App[None]):
                 ("h", "Hide patch", "patch_operation('hide')"),
                 ("H", "Unhide patch", "patch_operation('unhide')"),
                 ("c", "Commit patch", "patch_operation('commit')"),
+                *(line_actions if from_preview else (("d", "Delete patch…", "delete_selected"),)),
             )
         stage = (
             "a",
@@ -635,10 +640,20 @@ class StgLayersApp(App[None]):
         )
         if item.is_file_or_hunk:
             file_view = ("f", "File View", "toggle_file_view")
-            return (move, stage, file_view) if item.change_area else (move, file_view)
+            commands = (move, stage, file_view) if item.change_area else (move, file_view)
+            return (
+                (*commands, *line_actions)
+                if from_preview
+                else (*commands, *self._discard_tree_choice(item))
+            )
         if item.change_area and not from_preview:
-            return (move, stage) if item.is_change_group else (stage,)
+            commands = (move, stage) if item.is_change_group else (stage,)
+            return (*commands, *self._discard_tree_choice(item))
         return ()
+
+    @staticmethod
+    def _discard_tree_choice(item: TreeItem) -> tuple[tuple[str, str, str], ...]:
+        return (("d", "Discard unstaged changes…", "delete_selected"),) if item.is_unstaged else ()
 
     def _open_command_menu(self, title: str, choices: tuple[tuple[str, str, str], ...]) -> None:
         focus = self.focused
@@ -652,8 +667,56 @@ class StgLayersApp(App[None]):
         self.push_screen(CommandMenu(title, commands), run_command)
 
     def _menu_command(self, key: str, label: str, action: str) -> MenuCommand:
+        if action == "line_menu":
+            children = self._line_menu_commands()
+            return MenuCommand(
+                key, label, action, any(command.enabled for command in children), children
+            )
+        if action == "discard_preview_lines":
+            return MenuCommand(key, label, action, self._has_selected_diff_lines())
         _, name, parameters = parse(action)
         return MenuCommand(key, label, action, bool(self.check_action(name, parameters)))
+
+    def _has_selected_diff_lines(self) -> bool:
+        item = self._shown_item
+        if item is None:
+            return False
+        try:
+            self.query_one("#diff-view", DiffPreview).selected_lines(item)
+        except RepositoryError:
+            return False
+        return True
+
+    def _line_menu_commands(self) -> tuple[MenuCommand, ...]:
+        item = self._shown_item
+        if item is None or not self._has_selected_diff_lines():
+            return ()
+        if item.is_unstaged:
+            older, newer = "Stage lines", "Discard unstaged lines…"
+            can_move_older = can_move_newer = True
+        elif item.is_staged:
+            older, newer = "Move lines into current patch", "Unstage lines"
+            can_move_older, can_move_newer = self._current_patch is not None, True
+        else:
+            older, newer = "Move lines to older patch", "Move lines to newer patch"
+            can_move_older, can_move_newer = self._line_transfer_directions(item)
+            if self._is_current(item):
+                newer = "Move lines into staged changes"
+        return (
+            MenuCommand("s", older, "stage_selected_lines", can_move_older),
+            MenuCommand("d", newer, "remove_selected_lines", can_move_newer),
+        )
+
+    def _line_transfer_directions(self, item: TreeItem) -> tuple[bool, bool]:
+        patches = self._loaded_data[0] if self._loaded_data is not None else ()
+        for index, patch in enumerate(patches):
+            if patch.name == item.patch_name and patch.is_applied:
+                return (
+                    index > 0 and patches[index - 1].is_applied,
+                    patch.status == PatchStatus.CURRENT
+                    or (index + 1 < len(patches) and patches[index + 1].is_applied),
+                )
+        return False, False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:

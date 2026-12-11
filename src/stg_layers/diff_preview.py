@@ -249,12 +249,10 @@ class DiffPreview(DiffTextArea):
             ]
         )
         lines = item.diff_text.splitlines()
-        offset = 0
-        for path, diff in candidates:
+        starts = (row for row, line in enumerate(lines) if line.startswith("@@ "))
+        for start, (path, diff) in zip(starts, candidates, strict=False):
             hunk_lines = diff.splitlines()
-            start = lines.index(hunk_lines[0], offset)
-            offset = start + len(hunk_lines)
-            if start <= first <= last < offset:
+            if start <= first <= last < start + len(hunk_lines):
                 selected = hunk_lines[first - start : last - start + 1]
                 if not any(line.startswith(("+", "-")) for line in selected):
                     raise RepositoryError("Select added or removed lines within one diff hunk.")

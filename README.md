@@ -92,6 +92,10 @@ under your user config directory. On Linux, this is
 | **Right** | Hunk | Focus the diff preview. |
 | **Left** | Tree | Collapse the node, or move to its parent. |
 
+In the Selection menu, **d** opens the applicable Delete or Discard
+confirmation. From Patch Preview, **l** opens Move Lines for the current line
+selection. Press **Escape** to go back one menu level or close the menu.
+
 ### Stage, unstage, and discard
 
 These commands apply when the **tree** is focused.
