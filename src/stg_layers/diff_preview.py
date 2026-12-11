@@ -50,7 +50,7 @@ def diff_line_numbers(text: str) -> dict[int, tuple[int | None, int | None]]:
 
 class DiffTextArea(TextArea):
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "File view", priority=True),
+        Binding("f", "app.toggle_file_view", "File view", priority=True, show=True),
         Binding("shift+up,shift+left", "extend_line_selection(False)", show=False, priority=True),
         Binding("shift+down,shift+right", "extend_line_selection(True)", show=False, priority=True),
     ]
@@ -210,13 +210,13 @@ class DiffTextArea(TextArea):
 
 class DiffPreview(DiffTextArea):
     BINDINGS = [
-        Binding("m", "app.choose_move_target(True)", "Move to…", priority=True),
-        Binding("n", "next_hunk", "Next hunk", priority=True),
-        Binding("p", "previous_hunk", "Previous hunk", priority=True),
-        Binding("enter", "apply_change", "Stage/unstage", priority=True),
-        Binding("s", "stage_selected_lines", "Stage lines", priority=True),
-        Binding("delete", "discard_preview_lines", "Discard lines", priority=True),
-        Binding("d", "remove_selected_lines", "Unstage/discard lines", priority=True),
+        Binding("m", "app.choose_move_target(True)", "Move to…", priority=True, show=False),
+        Binding("n", "next_hunk", "Next hunk", priority=True, show=True),
+        Binding("p", "previous_hunk", "Previous hunk", priority=True, show=True),
+        Binding("enter", "apply_change", "Stage/unstage", priority=True, show=False),
+        Binding("s", "app.preview_line_shortcut(False)", "Stage/Move lines", priority=True),
+        Binding("d", "app.preview_line_shortcut(True)", "Move/Discard lines", priority=True),
+        Binding("delete", "discard_preview_lines", "Discard lines", priority=True, show=False),
     ]
 
     def action_next_hunk(self) -> None:
@@ -227,12 +227,6 @@ class DiffPreview(DiffTextArea):
 
     async def action_apply_change(self) -> None:
         await self.app.run_action("apply_preview_change")
-
-    async def action_stage_selected_lines(self) -> None:
-        await self.app.run_action("stage_selected_lines")
-
-    async def action_remove_selected_lines(self) -> None:
-        await self.app.run_action("remove_selected_lines")
 
     async def action_discard_preview_lines(self) -> None:
         await self.app.run_action("discard_preview_lines")

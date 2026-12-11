@@ -8,8 +8,9 @@ from rich.text import Text
 from textual import on
 from textual.actions import parse
 from textual.app import App, ComposeResult
-from textual.binding import Binding
+from textual.binding import ActiveBinding, Binding
 from textual.containers import Horizontal, Vertical
+from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
 
@@ -166,6 +167,14 @@ class StackReader(Protocol):
     def stash_restore_conflict(self) -> bool: ...
 
 
+class MainScreen(Screen):
+    @property
+    def active_bindings(self) -> dict[str, ActiveBinding]:
+        bindings = super().active_bindings
+        prefixes = ("space", "backslash", "slash")
+        return {key: bindings[key] for key in prefixes if key in bindings} | bindings
+
+
 class StgLayersApp(App[None]):
     TITLE = "StGit Layers"
     AUTO_REFRESH_INTERVAL = 2.0
@@ -231,11 +240,11 @@ class StgLayersApp(App[None]):
     }
     """
     BINDINGS = [
-        Binding("space", "selection_menu", "Selection", priority=True),
-        Binding("backslash", "workspace_menu", "Workspace"),
-        Binding("r", "refresh_stack", "Refresh"),
-        Binding("v", "view_settings", "View Settings"),
-        Binding("q", "quit", "Quit"),
+        Binding("space", "selection_menu", "Selection menu", priority=True),
+        Binding("backslash", "workspace_menu", "Workspace menu", key_display="\\"),
+        Binding("r", "refresh_stack", "Refresh", show=False),
+        Binding("v", "view_settings", "View Settings", show=False),
+        Binding("q", "quit", "Quit", show=True),
         Binding("slash", "start_search", "Search", priority=True),
         Binding("up", "move_search(-1)", show=False, priority=True),
         Binding("down", "move_search(1)", show=False, priority=True),
@@ -316,6 +325,9 @@ class StgLayersApp(App[None]):
         item = node.data if node is not None else None
         return self._get_patch(item.patch_name) if item is not None and item.is_patch else None
 
+    def get_default_screen(self) -> Screen:
+        return MainScreen(id="_default")
+
     def compose(self) -> ComposeResult:
         yield Header()
         with Horizontal(id="main"):
@@ -343,7 +355,7 @@ class StgLayersApp(App[None]):
                 yield file_preview
         yield Static("Loading StGit stack...", id="status", markup=False)
         yield self._search.build_prompt()
-        yield Footer()
+        yield Footer(compact=True)
 
     def _repository_label(self) -> Text:
         root = self.repository.root
@@ -693,21 +705,25 @@ class StgLayersApp(App[None]):
             return ()
         if item.is_unstaged:
             older, newer = "Stage lines", "Discard unstaged lines…"
-            can_move_older = can_move_newer = True
         elif item.is_staged:
             older, newer = "Move lines into current patch", "Unstage lines"
-            can_move_older, can_move_newer = self._current_patch is not None, True
         else:
             older, newer = "Move lines to older patch", "Move lines to newer patch"
-            can_move_older, can_move_newer = self._line_transfer_directions(item)
             if self._is_current(item):
                 newer = "Move lines into staged changes"
+        can_move_older, can_move_newer = self._line_transfer_directions(item)
         return (
             MenuCommand("s", older, "stage_selected_lines", can_move_older),
             MenuCommand("d", newer, "remove_selected_lines", can_move_newer),
         )
 
     def _line_transfer_directions(self, item: TreeItem) -> tuple[bool, bool]:
+        if not (item.is_patch or item.is_file_or_hunk):
+            return False, False
+        if item.is_unstaged:
+            return True, True
+        if item.is_staged:
+            return self._current_patch is not None, True
         patches = self._loaded_data[0] if self._loaded_data is not None else ()
         for index, patch in enumerate(patches):
             if patch.name == item.patch_name and patch.is_applied:
@@ -725,6 +741,9 @@ class StgLayersApp(App[None]):
             return self._check_view_or_move_action(action, parameters)
         if action in {"apply_selected_change", "apply_preview_change"}:
             return self._can_stage_tree_selection(from_preview=action == "apply_preview_change")
+        if action == "preview_line_shortcut":
+            item = self._shown_item
+            return item is not None and self._line_transfer_directions(item)[bool(parameters[0])]
         if action == "start_search":
             return (
                 isinstance(self.focused, (LayerTree, DiffTextArea))
@@ -873,10 +892,7 @@ class StgLayersApp(App[None]):
             self._refresh_file_preview()
             count = len(patches)
             order = "newest first" if self.newest_first else "oldest first"
-            self._show_status(
-                f"Loaded {count} patch{'es' if count != 1 else ''} ({order}). "
-                "Press v for View Settings or r to refresh."
-            )
+            self._show_status(f"Loaded {count} patch{'es' if count != 1 else ''} ({order}).")
 
     async def _show_error(self, _error: RepositoryError) -> None:
         tree = self.query_one("#patch-tree", Tree)
@@ -1163,6 +1179,9 @@ class StgLayersApp(App[None]):
 
     async def action_stage_selected_lines(self) -> None:
         await self._move_change(toward_newer=False, lines_only=True)
+
+    async def action_preview_line_shortcut(self, toward_newer: bool) -> None:
+        await self._move_change(toward_newer=toward_newer, lines_only=True)
 
     async def action_remove_selected_lines(self) -> None:
         await self._move_change(toward_newer=True, lines_only=True)

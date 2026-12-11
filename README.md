@@ -54,7 +54,7 @@ Patch status markers are:
 
 ## View Settings
 
-Press **v** from either pane to open View Settings. Select **Apply** to use your
+Press **Backslash**, then **v** from either pane to open View Settings. Select **Apply** to use your
 choices, or press **Escape** or select **Cancel** to keep the current settings.
 
 | Setting | Default | Effect |
@@ -82,9 +82,6 @@ under your user config directory. On Linux, this is
 | --- | --- | --- |
 | **Backslash** | Either pane | Open the Workspace menu for Refresh, New Patch, Search, View Settings, and Quit. |
 | **Space** | Either pane | Open the Selection menu for the current item type. Greyed-out commands are unavailable in the item's current state. |
-| **q** | Either pane | Quit. |
-| **r** | Either pane | Refresh repository state. |
-| **v** | Either pane | Open [View Settings](#view-settings). |
 | **/** | Either pane | Open [Search](#search) in the status area. |
 | **Tab / Shift+Tab** | Either pane | Move focus between the tree and diff preview. |
 | **Up / Down** | Tree | Select the previous / next visible node and update the preview. |
@@ -92,9 +89,33 @@ under your user config directory. On Linux, this is
 | **Right** | Hunk | Focus the diff preview. |
 | **Left** | Tree | Collapse the node, or move to its parent. |
 
-In the Selection menu, **d** opens the applicable Delete or Discard
-confirmation. From Patch Preview, **l** opens Move Lines for the current line
-selection. Press **Escape** to go back one menu level or close the menu.
+Press a menu letter or use **Up / Down** and **Enter**. Press **Escape** to
+go back one level or close the menu. Keys written as **Space → m** are
+pressed in sequence.
+
+### Workspace menu
+
+| After Backslash | Action |
+| --- | --- |
+| **r** | Refresh repository state. |
+| **n** | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
+| **/** | Open [Search](#search) in the originating pane. |
+| **v** | Open [View Settings](#view-settings). |
+| **q** | Quit. |
+
+### Selection menu
+
+The menu shows commands relevant to the selection and greys out commands
+blocked by its current state. In the tree, commands act on the selected item.
+In Patch Preview, **Space → m** moves selected lines and **Space → l** offers
+line operations labeled with their destination. **Space → d** opens the
+applicable Delete or Discard confirmation. In File View, **Space → f**
+returns to Patch Preview.
+
+Patch operations use the Selection menu. Shortcuts that open a dialog and
+direct controls such as **Ctrl+Up / Ctrl+Down**, **Enter**, and **Delete**
+remain available. The footer displays the menu prefixes, Search, and the
+available line shortcuts in Patch Preview.
 
 ### Stage, unstage, and discard
 
@@ -103,7 +124,7 @@ These commands apply when the **tree** is focused.
 | Key | Selected item | Action |
 | --- | --- | --- |
 | **Enter** | Unstaged/Staged group, directory, file, or hunk | Stage/Unstage the selection. |
-| **m** | Staged or Unstaged group, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or another patch. Selecting a group moves all its files. Select **Move** to confirm or **Cancel** to leave changes in place. |
+| **Space → m** | Staged or Unstaged group, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or another patch. Selecting a group moves all its files. Select **Move** to confirm or **Cancel** to leave changes in place. |
 | **Delete** | Unstaged group, directory, file, or hunk | Confirm, then discard the selection. Tracked files are restored from the index; untracked files are removed. Staged changes are preserved. **Discard cannot be undone.** |
 
 After Enter on a file or hunk, selection advances within the source group.
@@ -128,8 +149,8 @@ unchanged.
 Selection follows the moved item. Directory
 and group operations include all contained files, including collapsed descendants.
 These directional transfers and reordering stop at stack edges and do not cross
-the applied/unapplied boundary. The **m** target picker also supports nonadjacent,
-unapplied, and hidden patches, preserving patch order and visibility.
+the applied/unapplied boundary. The **Space → m** target picker also supports
+nonadjacent and unapplied targets.
 
 Whole-file and directory spills require the selected paths to have no staged
 changes; unstage those changes first. Hunk moves between the current patch and
@@ -142,16 +163,15 @@ These commands apply when the **tree** is focused.
 
 | Key | Selected item | Action |
 | --- | --- | --- |
-| **n** | Any | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
-| **e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
-| **p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
-| **Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
-| **c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
-| **Shift+C** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
-| **h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
-| **Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
-| **m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name; edit the combined message and select **Update**. Cancelling the message leaves both patches unchanged. |
-| **Delete** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
+| **Space → e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
+| **Space → p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
+| **Space → Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
+| **Space → c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
+| **Space → u** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
+| **Space → h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
+| **Space → Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
+| **Space → m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
+| **Delete** or **Space → d** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
 
 ### Patch preview
 
@@ -159,22 +179,23 @@ The gutter shows old-file and new-file line numbers from each hunk, in that
 order. Additions only have a new number, and removals only have an old number.
 Headers and wrapped continuations have blank gutters.
 
-For patch transfers, **s** moves toward older patches and **d** toward newer
-patches, regardless of tree order.
+Use **s** and **d** directly or through **Space → l** (Move Lines). For patch
+transfers, **s** moves toward older patches and **d** toward newer patches,
+regardless of tree order.
 
 | Key | Selected item | Action |
 | --- | --- | --- |
 | **f** | File or hunk | Open the File preview. |
 | **n / p** | Any | Select the next / previous hunk in displayed tree order, including hunks in collapsed files. Focus stays in the preview. |
 | **Enter** | Unstaged/Staged file or hunk | Stage or unstage the selection. Selecting a file stages or unstages all its hunks. |
-| **m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. The source is excluded from the target list. |
-| **s** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
-| **s** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
-| **s** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
-| **d** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
-| **d** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
-| **d** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
-| **d** | Unstaged file or hunk | Confirm, then discard only the selected added/removed lines within a single hunk. Staged changes are preserved. **Discard cannot be undone.** |
+| **Space → m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. The source is excluded from the target list. |
+| **Space → l → s** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
+| **Space → l → s** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
+| **Space → l → s** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
+| **Space → l → d** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
+| **Space → l → d** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
+| **Space → l → d** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
+| **Space → l → d** | Unstaged file or hunk | Confirm, then discard only the selected added/removed lines within a single hunk. Staged changes are preserved. **Discard cannot be undone.** |
 | **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. |
 | **Arrow keys** | Any | Move through the diff. |
 | **Shift+Arrow keys** | Any | Select whole lines: Up/Left moves backward; Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |

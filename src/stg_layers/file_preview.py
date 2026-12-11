@@ -316,9 +316,9 @@ class FilePreview(DiffTextArea):
     """Read-only changes to one path across patches and local changes."""
 
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "Patch view", priority=True),
-        Binding("n", "move_file_layer(True)", "Newer layer", priority=True),
-        Binding("p", "move_file_layer(False)", "Older layer", priority=True),
+        Binding("f", "app.toggle_file_view", "Patch view", priority=True, show=True),
+        Binding("n", "move_file_layer(True)", "Newer layer", priority=True, show=True),
+        Binding("p", "move_file_layer(False)", "Older layer", priority=True, show=True),
     ]
     _header_guides: dict[int, tuple[tuple[int, ...], bool]] | None = None
     _edited_rows: dict[int, tuple[int, ...]] | None = None

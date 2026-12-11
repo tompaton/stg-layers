@@ -9,6 +9,7 @@ from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.pilot import Pilot
 from textual.widgets import Button, Checkbox, Input, OptionList, RadioButton, Static, TextArea, Tree
+from textual.widgets._footer import FooterKey
 from textual.widgets.text_area import Selection
 
 from stg_layers.app import StgLayersApp
@@ -597,7 +598,7 @@ def test_repository_errors_are_reported_without_running_success_steps(failure: s
                 assert repository.actions == []
             elif failure == "patch":
                 tree.move_cursor(tree.root.children[2].children[0])
-                await pilot.press("c")
+                await pilot.press("space", "c")
             else:
                 await pilot.press("r" if failure == "load" else "n")
             await pilot.pause()
@@ -2407,17 +2408,16 @@ def test_patch_management_shortcuts_and_delete_confirmation() -> None:
             tree.focus()
             tree.move_cursor(tree.root.children[2].children[0])
             await pilot.pause()
-            assert {"c", "e", "h", "shift+p"} <= app.screen.active_bindings.keys()
-            assert "shift+h" not in app.screen.active_bindings
-            assert "p" not in app.screen.active_bindings
-            for key in ("c", "shift+c", "h", "shift+h"):
-                await pilot.press(key)
+            assert {"e", "m", "delete"} <= app.screen.active_bindings.keys()
+            await pilot.press("c", "shift+c", "h", "shift+h", "p", "shift+p")
+            assert repository.patch_operations == []
+            assert repository.patch_pushes == repository.patch_pops == []
+            for key in ("c", "h"):
+                await pilot.press("space", key)
                 await pilot.pause()
             tree.move_cursor(tree.root.children[2].children[1])
             await pilot.pause()
-            assert "shift+h" in app.screen.active_bindings
-            assert {"c", "h"}.isdisjoint(app.screen.active_bindings)
-            await pilot.press("c", "h", "shift+h")
+            await pilot.press("space", "H")
             await pilot.pause()
             tree.move_cursor(tree.root.children[2].children[0])
             await pilot.pause()
@@ -2468,7 +2468,7 @@ def test_conflicting_commit_offers_undo() -> None:
             tree = app.query_one("#patch-tree", Tree)
             tree.focus()
             tree.move_cursor(tree.root.children[2].children[0])
-            await pilot.press("c")
+            await pilot.press("space", "c")
             await pilot.pause()
             assert isinstance(app.screen, ConflictDialog)
             await pilot.click("#undo-conflict")
@@ -2786,7 +2786,7 @@ def test_stash_restore_conflict_refresh_retains_recovery_stash() -> None:
             tree = app.query_one("#patch-tree", Tree)
             tree.move_cursor(tree.root.children[2].children[0])
             tree.focus()
-            await pilot.press("p")
+            await pilot.press("space", "p")
             await pilot.pause()
 
             dialog = app.screen
@@ -2803,7 +2803,7 @@ def test_stash_restore_conflict_refresh_retains_recovery_stash() -> None:
     asyncio.run(run_app())
 
 
-def test_push_and_pop_selected_patches_with_p_and_shift_p() -> None:
+def test_push_and_pop_selected_patches_from_selection_menu() -> None:
     class PatchOperationRepository(FixtureRepository):
         def load_stack(self) -> tuple[Patch, ...]:
             return (
@@ -2831,9 +2831,10 @@ def test_push_and_pop_selected_patches_with_p_and_shift_p() -> None:
             }
             tree.move_cursor(nodes["queued"])
             tree.focus()
-            await pilot.press("shift+p")
+            await pilot.press("space", "P")
             assert repository.patch_pops == []
-            await pilot.press("p")
+            await pilot.press("escape")
+            await pilot.press("space", "p")
             await pilot.pause()
             assert repository.patch_pushes == ["queued"]
 
@@ -2843,9 +2844,10 @@ def test_push_and_pop_selected_patches_with_p_and_shift_p() -> None:
                 if node.data is not None
             }
             tree.move_cursor(nodes["current"])
-            await pilot.press("p")
+            await pilot.press("space", "p")
             assert repository.patch_pushes == ["queued"]
-            await pilot.press("shift+p")
+            await pilot.press("escape")
+            await pilot.press("space", "P")
             await pilot.pause()
             assert repository.patch_pops == ["current"]
 
@@ -2872,7 +2874,7 @@ def test_conflicting_patch_push_offers_undo() -> None:
             tree = app.query_one("#patch-tree", Tree)
             tree.move_cursor(tree.root.children[2].children[0])
             tree.focus()
-            await pilot.press("p")
+            await pilot.press("space", "p")
             await pilot.pause()
 
             assert app.screen.query_one("#undo-conflict")
@@ -3646,6 +3648,63 @@ def test_workspace_menu_restores_focus_and_search_scope(
     asyncio.run(run_app())
 
 
+def test_command_prefixes_fit_narrow_footer_and_menu_keys_stay_modal() -> None:
+    async def run_app() -> None:
+        repository = FixtureRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test(size=(48, 16)) as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            tree.focus()
+            tree.reveal_selection(tree.root.children[2].children[0])
+            await pilot.pause()
+            footer = app.query_one("Footer")
+            keys = {key.key: key for key in footer.query(FooterKey)}
+            assert {"space", "backslash", "slash"} <= keys.keys()
+            assert keys["space"].description == "Selection menu"
+            assert keys["backslash"].description == "Workspace menu"
+            assert keys["q"].description == "Quit"
+            assert {"r", "v", "e", "m"}.isdisjoint(keys)
+            assert all(
+                keys[key].region.right <= footer.region.right
+                for key in ("space", "backslash", "slash")
+            )
+
+            await pilot.press("space")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            await pilot.press("q", "delete", "backslash")
+            assert app.screen is menu and not repository.patch_operations
+            await pilot.press("escape")
+            assert tree.has_focus
+
+            tree.reveal_selection(tree.root.children[1].children[0])
+            await pilot.pause()
+            await pilot.press("f")
+            assert app.query_one(FilePreview).has_focus
+            keys = {key.key: key for key in footer.query(FooterKey)}
+            assert [keys[key].description for key in ("f", "n", "p")] == [
+                "Patch view",
+                "Newer layer",
+                "Older layer",
+            ]
+            await pilot.press("backslash", "slash")
+            assert app.query_one("#search-input", Input).has_focus
+            await pilot.press("escape")
+            assert app.query_one(FilePreview).has_focus
+            await pilot.press("f")
+            await pilot.pause()
+            keys = {key.key: key for key in footer.query(FooterKey)}
+            prefixes = [keys[key].region.x for key in ("space", "backslash", "slash")]
+            assert prefixes == sorted(set(prefixes))
+            contextual = ("f", "n", "p", "s", "d")
+            assert set(contextual) <= keys.keys()
+            assert all(keys[key].region.x > prefixes[-1] for key in contextual)
+            assert keys["slash"].region.right <= footer.region.right
+
+    asyncio.run(run_app())
+
+
 @pytest.mark.parametrize("pane", ["tree", "patch", "file"])
 def test_search_prompt_navigation_and_location_restore(
     pane: str, monkeypatch: pytest.MonkeyPatch
@@ -3978,7 +4037,7 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             await pilot.pause()
             assert repository.loaded_commits == ["a" * 40]
             preview = app.query_one("#diff-view", DiffTextArea)
-            assert "shift+c" in app.screen.active_bindings
+            assert "shift+c" not in app.screen.active_bindings
             await pilot.press("space")
             assert isinstance(app.screen, CommandMenu)
             assert [command.label for command in app.screen.commands] == ["Uncommit"]
@@ -4022,8 +4081,8 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             assert repository.patch_operations == []
             tree.reveal_selection(history.children[1])
             await pilot.pause()
-            assert "shift+c" in app.screen.active_bindings
-            await pilot.press("shift+c")
+            assert "shift+c" not in app.screen.active_bindings
+            await pilot.press("space", "u")
             await pilot.pause()
             assert repository.patch_operations == [("uncommit", None)]
 
@@ -4600,8 +4659,15 @@ def test_preview_keys_move_selected_lines_only(
             preview.focus()
             preview.move_cursor((row, 0))
             index = git.index_tree()
+            await pilot.pause()
+            bindings = app.screen.active_bindings
+            assert bindings["d"].binding.show
             if stage:
-                await pilot.press("d")
+                assert bindings["s"].binding.show
+            else:
+                assert "s" not in bindings
+            if stage:
+                await pilot.press("space", "l", "d")
                 assert git.index_tree() == index
                 assert isinstance(app.screen, DiscardChangesDialog)
                 await pilot.press("escape")
@@ -4646,21 +4712,21 @@ def test_preview_line_selection_rejects_multiple_hunks_and_supports_reverse_sele
             second = lines.index("+new 70")
             preview.selection = Selection((first, 0), (second, 0))
             index = git.index_tree()
-            await pilot.press("s")
+            await app.run_action("stage_selected_lines")
             assert "single diff hunk" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
-            await pilot.press("d")
+            await app.run_action("remove_selected_lines")
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert git.index_tree() == index
             preview.move_cursor(
                 (next(i for i, line in enumerate(lines) if line.startswith("@@")), 0)
             )
-            await pilot.press("d")
+            await app.run_action("remove_selected_lines")
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert "Select added or removed" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
             preview.selection = Selection((first + 1, 0), (first, 0))
-            await pilot.press("s")
+            await pilot.press("space", "l", "s")
             staged = git.git.run("git", "show", ":src/tracked.txt")
             assert "line 10\nline 11\nnew 10\nnew 11\n" in staged
             assert "new 70" not in staged
@@ -4669,9 +4735,9 @@ def test_preview_line_selection_rejects_multiple_hunks_and_supports_reverse_sele
 
 
 @pytest.mark.parametrize("scope", ["file", "hunk"])
-@pytest.mark.parametrize("key", ["d", "delete"])
+@pytest.mark.parametrize("keys", [("space", "d"), ("delete",)])
 def test_preview_discard_selected_lines_confirms_and_preserves_staged_changes(
-    line_repository: StGitRepository, scope: str, key: str
+    line_repository: StGitRepository, scope: str, keys: tuple[str, ...]
 ) -> None:
     repository = line_repository
     git = repository.git
@@ -4707,7 +4773,7 @@ def test_preview_discard_selected_lines_confirms_and_preserves_staged_changes(
             preview.focus()
             preview.move_cursor((row, 0))
             for cancel in ("escape", "button"):
-                await pilot.press(key)
+                await pilot.press(*keys)
                 assert isinstance(app.screen, DiscardChangesDialog)
                 assert app.focused is app.screen.query_one("#cancel-delete")
                 assert path.read_text() == worktree
@@ -4717,7 +4783,7 @@ def test_preview_discard_selected_lines_confirms_and_preserves_staged_changes(
                     await pilot.click("#cancel-delete")
                 assert path.read_text() == worktree
                 assert git.index_tree() == index
-            await pilot.press(key)
+            await pilot.press(*keys)
             summary = app.screen.query_one("#delete-stat", VerticalScroll).query_one(Static)
             assert "1 insertion(+)" in str(summary.render())
             assert "deletion" not in str(summary.render())
@@ -4755,7 +4821,7 @@ def test_preview_discard_selected_lines_rechecks_after_confirmation(
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("d")
+            await pilot.press("space", "d")
             assert isinstance(app.screen, DiscardChangesDialog)
             newer = path.read_text().replace("new 10\n", "newer 10\n")
             path.write_text(newer)
@@ -4852,7 +4918,7 @@ def test_s_moves_selected_staged_lines_into_current_patch(
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("s")
+            await pilot.press("space", "l", "s")
             await pilot.pause()
             expected = base.replace("line 11\n", "line 11\nnew 10\n")
             assert git.git.run("git", "show", "HEAD:src/tracked.txt") == expected
@@ -4888,7 +4954,10 @@ def test_s_on_staged_lines_requires_current_patch(line_repository: StGitReposito
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("s")
+            await pilot.pause()
+            assert "s" not in app.screen.active_bindings
+            assert "d" in app.screen.active_bindings
+            await app.run_action("stage_selected_lines")
             assert git.index_tree() == index
             assert "no current patch" in str(app.query_one("#status", Static).render())
 
@@ -4941,7 +5010,7 @@ def test_d_moves_selected_current_patch_lines_into_staged(
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("d")
+            await pilot.press("space", "l", "d")
             await pilot.pause()
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert git.git.run("git", "show", "HEAD:src/tracked.txt") == patched.replace(
@@ -4993,7 +5062,7 @@ def test_rejected_patch_line_move_does_not_fall_through_to_whole_hunk() -> None:
                     0,
                 )
             )
-            await pilot.press("d")
+            await app.run_action("remove_selected_lines")
             assert repository.actions[0][0] == "move_patch_lines"
             assert repository.patch_change_moves == []
             assert "edge of the stack" in str(app.query_one("#status", Static).render())
@@ -5054,7 +5123,7 @@ def test_preview_keys_move_selected_lines_between_patches(
             preview.focus()
             assert preview.text.startswith("commit ") == (scope == "patch")
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("d" if toward_newer else "s")
+            await pilot.press("space", "l", "d" if toward_newer else "s")
             await pilot.pause()
             assert git.git.rev_parse("HEAD^{tree}") == tree_before
             assert git.index_tree() == index

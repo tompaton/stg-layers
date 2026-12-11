@@ -17,8 +17,8 @@ class LayerTree(Tree[TreeItem]):
     _active_search_node: TreeNode[TreeItem] | None = None
 
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "File view"),
-        Binding("m", "app.choose_move_target(False)", "Move to…", priority=True),
+        Binding("f", "app.toggle_file_view", "File view", show=False),
+        Binding("m", "app.choose_move_target(False)", "Move to…", priority=True, show=False),
         Binding(
             "enter",
             "apply_selected_change",
@@ -26,17 +26,9 @@ class LayerTree(Tree[TreeItem]):
             show=False,
             priority=True,
         ),
-        Binding("n", "create_patch", "New patch"),
-        Binding("c", "app.patch_operation('commit')", "Commit patch"),
-        Binding("C,shift+c", "app.patch_operation('uncommit')", "Uncommit", key_display="Shift+C"),
-        Binding("h", "app.patch_operation('hide')", "Hide patch"),
-        Binding(
-            "H,shift+h", "app.patch_operation('unhide')", "Unhide patch", key_display="Shift+H"
-        ),
-        Binding("delete", "app.delete_selected", "Delete/discard"),
-        Binding("e", "app.edit_selected_patch", "Edit patch"),
-        Binding("p", "app.patch_operation('push')", "Push patch"),
-        Binding("P,shift+p", "app.patch_operation('pop')", "Pop patch", key_display="Shift+P"),
+        Binding("n", "create_patch", "New patch", show=False),
+        Binding("delete", "app.delete_selected", "Delete/discard", show=False),
+        Binding("e", "app.edit_selected_patch", "Edit patch", show=False),
         Binding(
             "ctrl+down",
             "move_change_down",
