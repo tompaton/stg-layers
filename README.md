@@ -80,6 +80,7 @@ under your user config directory. On Linux, this is
 
 | Key | Focus / selected item | Action |
 | --- | --- | --- |
+| **Backslash** | Either pane | Open the Workspace menu for Refresh, New Patch, Search, View Settings, and Quit. |
 | **q** | Either pane | Quit. |
 | **r** | Either pane | Refresh repository state. |
 | **v** | Either pane | Open [View Settings](#view-settings). |

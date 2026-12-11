@@ -13,6 +13,7 @@ from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
+from stg_layers.command_menu import CommandMenu, MenuCommand
 from stg_layers.dialogs import (
     ConflictDialog,
     DeletePatchDialog,
@@ -229,6 +230,7 @@ class StgLayersApp(App[None]):
     }
     """
     BINDINGS = [
+        Binding("backslash", "workspace_menu", "Workspace"),
         Binding("r", "refresh_stack", "Refresh"),
         Binding("v", "view_settings", "View Settings"),
         Binding("q", "quit", "Quit"),
@@ -585,6 +587,26 @@ class StgLayersApp(App[None]):
     def _show_status(self, message: str) -> None:
         self.query_one("#status", Static).update(message)
 
+    def action_workspace_menu(self) -> None:
+        focus = self.focused
+        commands = tuple(
+            MenuCommand(key, label, action, enabled=bool(self.check_action(action, ())))
+            for key, label, action in (
+                ("r", "Refresh repository", "refresh_stack"),
+                ("n", "New patch…", "create_patch"),
+                ("/", "Search…", "start_search"),
+                ("v", "View Settings…", "view_settings"),
+                ("q", "Quit", "quit"),
+            )
+        )
+
+        async def run_command(action: str | None) -> None:
+            self.screen.set_focus(focus)
+            if action is not None:
+                await self.run_action(action)
+
+        self.push_screen(CommandMenu("Workspace commands", commands), run_command)
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:
             return self._check_tree_patch_action(action, parameters)
@@ -602,6 +624,8 @@ class StgLayersApp(App[None]):
             return self._search.active
         if self._search.active and action in {"refresh_stack", "view_settings"}:
             return False
+        if action == "workspace_menu":
+            return not self._search.active and len(self.screen_stack) == 1
         return super().check_action(action, parameters)
 
     def _check_view_or_move_action(self, action: str, parameters: tuple[object, ...]) -> bool:

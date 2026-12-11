@@ -13,6 +13,7 @@ from textual.widgets.text_area import Selection
 
 from stg_layers.app import StgLayersApp
 from stg_layers.change_moves import ChangeSelection, MoveTarget
+from stg_layers.command_menu import CommandMenu
 from stg_layers.commands import CommandRunner
 from stg_layers.dialogs import (
     ConflictDialog,
@@ -3489,6 +3490,45 @@ def test_diff_preview_resets_scroll_when_changing_items() -> None:
                 await pilot.pause()
                 assert preview.scroll_x == preview.scroll_y == 0
                 assert tree.cursor_node is node
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("from_tree", [True, False])
+def test_workspace_menu_restores_focus_and_search_scope(
+    from_tree: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queries: list[tuple[str, bool]] = []
+
+    def find_matches(search: Search, query: str, *, from_tree: bool):
+        queries.append((query, from_tree))
+        return ()
+
+    monkeypatch.setattr(Search, "_find_matches", find_matches)
+
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            start = app.query_one("#patch-tree" if from_tree else "#diff-view")
+            start.focus()
+            await pilot.pause()
+            await pilot.press("backslash")
+            assert isinstance(app.screen, CommandMenu)
+            assert app.screen.query_one(OptionList).has_focus
+            await pilot.press("escape")
+            assert app.focused is start
+
+            await pilot.press("backslash", "down", "enter")
+            assert isinstance(app.screen, PatchMessageDialog)
+            await pilot.press("escape")
+            assert app.focused is start
+
+            await pilot.press("backslash", "slash", "x")
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert queries == [("x", from_tree)]
+            await pilot.press("escape", "v")
+            assert isinstance(app.screen, ViewSettingsDialog)
 
     asyncio.run(run_app())
 
