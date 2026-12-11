@@ -81,6 +81,7 @@ under your user config directory. On Linux, this is
 | Key | Focus / selected item | Action |
 | --- | --- | --- |
 | **Backslash** | Either pane | Open the Workspace menu for Refresh, New Patch, Search, View Settings, and Quit. |
+| **Space** | Either pane | Open the Selection menu for the current item type. Greyed-out commands are unavailable in the item's current state. |
 | **q** | Either pane | Quit. |
 | **r** | Either pane | Refresh repository state. |
 | **v** | Either pane | Open [View Settings](#view-settings). |

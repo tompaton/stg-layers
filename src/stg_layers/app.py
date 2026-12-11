@@ -6,6 +6,7 @@ from typing import Protocol
 
 from rich.text import Text
 from textual import on
+from textual.actions import parse
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -230,6 +231,7 @@ class StgLayersApp(App[None]):
     }
     """
     BINDINGS = [
+        Binding("space", "selection_menu", "Selection", priority=True),
         Binding("backslash", "workspace_menu", "Workspace"),
         Binding("r", "refresh_stack", "Refresh"),
         Binding("v", "view_settings", "View Settings"),
@@ -588,30 +590,78 @@ class StgLayersApp(App[None]):
         self.query_one("#status", Static).update(message)
 
     def action_workspace_menu(self) -> None:
-        focus = self.focused
-        commands = tuple(
-            MenuCommand(key, label, action, enabled=bool(self.check_action(action, ())))
-            for key, label, action in (
+        self._open_command_menu(
+            "Workspace commands",
+            (
                 ("r", "Refresh repository", "refresh_stack"),
                 ("n", "New patch…", "create_patch"),
                 ("/", "Search…", "start_search"),
                 ("v", "View Settings…", "view_settings"),
                 ("q", "Quit", "quit"),
-            )
+            ),
         )
+
+    def action_selection_menu(self) -> None:
+        tree = self.query_one("#patch-tree", LayerTree)
+        node = tree.cursor_node
+        item = node.data if node is not None else None
+        choices = self._selection_menu_choices(item)
+        if choices and item is not None:
+            self._open_command_menu(f"Selection · {item.title}", choices)
+
+    def _selection_menu_choices(self, item: TreeItem | None) -> tuple[tuple[str, str, str], ...]:
+        if item is None:
+            return ()
+        from_preview = isinstance(self.focused, DiffPreview)
+        if self.query_one("#file-view", FilePreview).display:
+            return (("f", "Patch Preview", "toggle_file_view"),)
+        if item.commit_id is not None:
+            return (("u", "Uncommit", "patch_operation('uncommit')"),) if item.is_commit else ()
+        move = ("m", "Move to…", f"choose_move_target({from_preview})")
+        if item.is_patch:
+            return (
+                move,
+                ("p", "Push patch", "patch_operation('push')"),
+                ("P", "Pop patch", "patch_operation('pop')"),
+                ("e", "Edit patch message…", "edit_selected_patch"),
+                ("h", "Hide patch", "patch_operation('hide')"),
+                ("H", "Unhide patch", "patch_operation('unhide')"),
+                ("c", "Commit patch", "patch_operation('commit')"),
+            )
+        stage = (
+            "a",
+            "Unstage" if item.is_staged else "Stage",
+            "apply_preview_change" if from_preview else "apply_selected_change",
+        )
+        if item.is_file_or_hunk:
+            file_view = ("f", "File View", "toggle_file_view")
+            return (move, stage, file_view) if item.change_area else (move, file_view)
+        if item.change_area and not from_preview:
+            return (move, stage) if item.is_change_group else (stage,)
+        return ()
+
+    def _open_command_menu(self, title: str, choices: tuple[tuple[str, str, str], ...]) -> None:
+        focus = self.focused
+        commands = tuple(self._menu_command(key, label, action) for key, label, action in choices)
 
         async def run_command(action: str | None) -> None:
             self.screen.set_focus(focus)
             if action is not None:
                 await self.run_action(action)
 
-        self.push_screen(CommandMenu("Workspace commands", commands), run_command)
+        self.push_screen(CommandMenu(title, commands), run_command)
+
+    def _menu_command(self, key: str, label: str, action: str) -> MenuCommand:
+        _, name, parameters = parse(action)
+        return MenuCommand(key, label, action, bool(self.check_action(name, parameters)))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:
             return self._check_tree_patch_action(action, parameters)
         if action in {"toggle_file_view", "choose_move_target"}:
             return self._check_view_or_move_action(action, parameters)
+        if action in {"apply_selected_change", "apply_preview_change"}:
+            return self._can_stage_tree_selection(from_preview=action == "apply_preview_change")
         if action == "start_search":
             return (
                 isinstance(self.focused, (LayerTree, DiffTextArea))
@@ -624,9 +674,14 @@ class StgLayersApp(App[None]):
             return self._search.active
         if self._search.active and action in {"refresh_stack", "view_settings"}:
             return False
-        if action == "workspace_menu":
+        if action in {"workspace_menu", "selection_menu"}:
             return not self._search.active and len(self.screen_stack) == 1
         return super().check_action(action, parameters)
+
+    def _can_stage_tree_selection(self, *, from_preview: bool) -> bool:
+        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        item = node.data if node is not None else None
+        return bool(item and item.change_area and (not from_preview or item.is_file_or_hunk))
 
     def _check_view_or_move_action(self, action: str, parameters: tuple[object, ...]) -> bool:
         node = self.query_one("#patch-tree", LayerTree).cursor_node

@@ -3494,6 +3494,55 @@ def test_diff_preview_resets_scroll_when_changing_items() -> None:
     asyncio.run(run_app())
 
 
+def test_selection_menu_uses_tree_and_preview_context() -> None:
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            tree.focus()
+            patch = tree.root.children[2].children[0]
+            tree.reveal_selection(patch)
+            await pilot.pause()
+            await pilot.press("space")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            assert {command.key for command in menu.commands} == {"m", "p", "P", "e", "h", "H", "c"}
+            enabled = {command.key for command in menu.commands if command.enabled}
+            assert enabled == {"m", "P", "e", "h", "c"}
+            await pilot.press("p")
+            assert app.screen is menu
+            await pilot.press("e")
+            assert isinstance(app.screen, PatchMessageDialog)
+            await pilot.press("escape")
+            assert app.focused is tree
+
+            file = tree.root.children[1].children[0]
+            tree.reveal_selection(file)
+            await pilot.pause()
+            await pilot.press("space")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            assert [command.key for command in menu.commands] == ["m", "a", "f"]
+            await pilot.press("f")
+            file_preview = app.query_one(FilePreview)
+            assert app.focused is file_preview
+            await pilot.press("space")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            assert [command.label for command in menu.commands] == ["Patch Preview"]
+            await pilot.press("f")
+            preview = app.query_one("#diff-view", DiffTextArea)
+            assert app.focused is preview
+            row = preview.text.splitlines().index("+new staged")
+            preview.move_cursor((row, 0))
+            await pilot.press("space", "m")
+            assert isinstance(app.screen, MoveTargetDialog)
+            assert app.screen.description.startswith("selected lines of ")
+
+    asyncio.run(run_app())
+
+
 @pytest.mark.parametrize("from_tree", [True, False])
 def test_workspace_menu_restores_focus_and_search_scope(
     from_tree: bool, monkeypatch: pytest.MonkeyPatch
@@ -3866,6 +3915,10 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             assert repository.loaded_commits == ["a" * 40]
             preview = app.query_one("#diff-view", DiffTextArea)
             assert "shift+c" in app.screen.active_bindings
+            await pilot.press("space")
+            assert isinstance(app.screen, CommandMenu)
+            assert [command.label for command in app.screen.commands] == ["Uncommit"]
+            await pilot.press("escape")
             assert preview.text.startswith(f"commit {'a' * 40}\nAuthor: Test")
             assert "Commit subject\n\nCommit body\n\ndiff --git" in preview.text
             assert "+history-only content" in preview.text
