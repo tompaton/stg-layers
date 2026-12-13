@@ -6,7 +6,9 @@ from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.models import Commit, CommitDetails, FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.settings import TreeExpansion
 from stg_layers.tree_builder import TreeBuilder
+from stg_layers.tree_walker import walk_nodes
 
 SEARCH_MATCH_STYLE = "black on yellow"
 ACTIVE_SEARCH_MATCH_STYLE = "bold black on bright_yellow"
@@ -49,6 +51,7 @@ class LayerTree(Tree[TreeItem]):
 
     def __init__(self, *args, **kwargs) -> None:
         self._search_spans = {}
+        self._remembered_expansion: TreeExpansion = {}
         super().__init__(*args, **kwargs)
 
     def show_search_matches(
@@ -129,7 +132,11 @@ class LayerTree(Tree[TreeItem]):
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
         history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
+        saved_expansion: TreeExpansion | None = None,
     ) -> None:
+        self._remembered_expansion = (
+            saved_expansion if saved_expansion is not None else self.expansion_state()
+        )
         state = TreeBuilder(self).build(
             patches,
             staged,
@@ -139,15 +146,16 @@ class LayerTree(Tree[TreeItem]):
             preferred_selection=preferred_selection,
             expansion_fallback_path=expansion_fallback_path,
             history=history,
+            saved_expansion=self._remembered_expansion,
         )
-        if state.selection is not None:
+        if state.selection is not None or state.expansion_states:
             self.call_after_refresh(
                 self._restore_tree_state, state.selection, state.expansion_states
             )
 
     def _restore_tree_state(
         self,
-        node: TreeNode[TreeItem],
+        node: TreeNode[TreeItem] | None,
         expansion_states: list[tuple[TreeNode[TreeItem], bool]],
     ) -> None:
         for expanded_node, is_expanded in expansion_states:
@@ -155,7 +163,25 @@ class LayerTree(Tree[TreeItem]):
                 expanded_node.expand()
             else:
                 expanded_node.collapse()
-        self.call_after_refresh(self.restore_selection, node)
+        if node is not None:
+            self.call_after_refresh(self.restore_selection, node)
+
+    def expansion_state(self) -> TreeExpansion:
+        return self._remembered_expansion | {
+            node.data.selection_key: node.is_expanded
+            for node in walk_nodes(self.root)
+            if node.data is not None and node.allow_expand
+        }
+
+    def restore_descendant_expansion(self, parent: TreeNode[TreeItem]) -> None:
+        states = []
+        for node in walk_nodes(parent):
+            if node.data is None or not node.allow_expand:
+                continue
+            expanded = self._remembered_expansion.get(node.data.selection_key)
+            if expanded is not None:
+                states.append((node, expanded))
+        self._restore_tree_state(None, states)
 
     def reveal_selection(self, node: TreeNode[TreeItem]) -> None:
         ancestor = node.parent

@@ -40,7 +40,13 @@ from stg_layers.models import (
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
-from stg_layers.settings import ViewSettings
+from stg_layers.settings import (
+    TreeExpansion,
+    ViewSettings,
+    load_tree_expansion,
+    save_tree_expansion,
+    tree_state_path,
+)
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import next_change_selection, walk_nodes
@@ -262,6 +268,8 @@ class StgLayersApp(App[None]):
         self.repository = repository
         self.sub_title = repository.remote_url or ""
         self._config_path = config_path
+        self._tree_state_path: Path | None = None
+        self._layer_tree: LayerTree | None = None
         self._view_settings = ViewSettings.load(config_path) if config_path else ViewSettings()
         self._conflict_locked = False
         self._repository_busy = 0
@@ -338,6 +346,7 @@ class StgLayersApp(App[None]):
         with Horizontal(id="main"):
             with Vertical(id="tree-pane"):
                 tree = LayerTree(self._repository_label(), id="patch-tree")
+                self._layer_tree = tree
                 tree.root.expand()
                 yield tree
             with Vertical(id="preview-pane"):
@@ -374,6 +383,27 @@ class StgLayersApp(App[None]):
     async def on_mount(self) -> None:
         await self._load_stack()
         self.set_interval(self.AUTO_REFRESH_INTERVAL, self._refresh_changed_repository)
+
+    def on_unmount(self) -> None:
+        self._save_tree_state()
+
+    def _save_tree_state(self) -> None:
+        if self._tree_state_path is None or self._layer_tree is None:
+            return
+        try:
+            save_tree_expansion(self._tree_state_path, self._layer_tree.expansion_state())
+        except OSError as error:
+            self.log.warning(f"Could not save tree state: {error}")
+
+    def _load_tree_state(self) -> TreeExpansion | None:
+        if self._config_path is None:
+            return None
+        path = tree_state_path(self._config_path, self.repository.root, self.repository.branch)
+        if path == self._tree_state_path:
+            return None
+        self._save_tree_state()
+        self._tree_state_path = path
+        return load_tree_expansion(path)
 
     async def _refresh_changed_repository(self) -> None:
         if (
@@ -440,6 +470,7 @@ class StgLayersApp(App[None]):
         if node is not None:
             self._commit_details[oid] = details
             TreeBuilder.set_commit_details(node, details)
+            tree.restore_descendant_expansion(node)
             if node is tree.cursor_node:
                 self._show_tree_item(node.data)
 
@@ -895,6 +926,7 @@ class StgLayersApp(App[None]):
                 preferred_selection=preferred_selection,
                 expansion_fallback_path=expansion_fallback_path,
                 history=self._history_entries(),
+                saved_expansion=self._load_tree_state(),
             )
             self._refresh_file_preview()
             count = len(patches)

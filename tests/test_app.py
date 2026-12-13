@@ -3655,6 +3655,51 @@ def test_workspace_menu_restores_focus_and_search_scope(
     asyncio.run(run_app())
 
 
+def test_tree_expansion_survives_restart_and_stack_changes(tmp_path: Path) -> None:
+    class TreeStateRepository(FixtureRepository):
+        names = ("keep-collapsed", "keep-expanded", "removed")
+
+        def load_stack(self) -> tuple[Patch, ...]:
+            return tuple(
+                Patch(
+                    name,
+                    PatchStatus.APPLIED,
+                    "",
+                    (self._file_change("src/example.py", "old", "new"),),
+                )
+                for name in self.names
+            )
+
+    async def run_app() -> None:
+        config = tmp_path / "config.toml"
+        repository = TreeStateRepository()
+        app = StgLayersApp(repository, config_path=config)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            stack = tree.root.children[2]
+            _, expanded, collapsed = stack.children
+            expanded.children[0].children[0].expand()
+            collapsed.collapse()
+            tree.root.children[0].collapse()
+            await pilot.pause()
+
+        repository.names = ("keep-collapsed", "keep-expanded", "new")
+        app = StgLayersApp(repository, config_path=config)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.query_one(LayerTree)
+            new, expanded, collapsed = tree.root.children[2].children
+            assert new.data is not None and new.data.patch_name == "new"
+            assert new.is_expanded
+            assert new.children[0].children[0].is_collapsed
+            assert collapsed.is_collapsed
+            assert expanded.children[0].children[0].is_expanded
+            assert tree.root.children[0].is_collapsed
+
+    asyncio.run(run_app())
+
+
 def test_workspace_clean_and_rebase_options() -> None:
     async def run_app() -> None:
         repository = FixtureRepository()

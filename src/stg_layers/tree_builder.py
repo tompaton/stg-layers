@@ -13,6 +13,7 @@ from stg_layers.models import (
     PatchStatus,
     TreeItem,
 )
+from stg_layers.settings import TreeExpansion
 from stg_layers.tree_walker import find_selection_node, selected_file_expansion, walk_nodes
 
 
@@ -45,15 +46,22 @@ class TreeBuilder:
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
         history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
+        saved_expansion: TreeExpansion | None = None,
     ) -> TreeBuildState:
         tree = self.tree
         old_nodes = walk_nodes(tree.root)
         old_cursor = tree.cursor_node
         previous_selection = old_cursor.data if old_cursor is not None else None
         selection = preferred_selection or previous_selection
-        expanded_nodes = {
-            node.data.selection_key: node.is_expanded for node in old_nodes if node.data is not None
-        }
+        expanded_nodes = (
+            saved_expansion
+            if saved_expansion is not None
+            else {
+                node.data.selection_key: node.is_expanded
+                for node in old_nodes
+                if node.data is not None
+            }
+        )
         fallback_expanded = selected_file_expansion(old_cursor, tree.root, expansion_fallback_path)
 
         tree.root.remove_children()

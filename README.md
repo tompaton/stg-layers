@@ -74,6 +74,10 @@ the app. They are shared across repositories and stored in `stg-layers/config.to
 under your user config directory. On Linux, this is
 `${XDG_CONFIG_HOME:-$HOME/.config}/stg-layers/config.toml`.
 
+The app also remembers which tree nodes are expanded or collapsed when it
+closes. This state is stored per repository and branch in `stg-layers/config-trees/`
+and restored for matching nodes when you reopen the app.
+
 ## Keyboard commands
 
 ### General and tree navigation
