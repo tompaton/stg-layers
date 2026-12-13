@@ -22,6 +22,7 @@ from stg_layers.dialogs import (
     DiscardChangesDialog,
     MoveTargetDialog,
     PatchMessageDialog,
+    RebaseDialog,
     ViewSettingsDialog,
 )
 from stg_layers.diff_preview import DiffTextArea
@@ -90,6 +91,12 @@ class FixtureRepository:
 
     def refresh_identity(self) -> None:
         pass
+
+    def clean(self) -> None:
+        self.actions.append(("clean", "", None))
+
+    def rebase(self, *, fetch: bool, detect_merges: bool) -> None:
+        self.actions.append(("rebase", str(fetch), int(detect_merges)))
 
     def load_history(self) -> tuple[Commit, ...]:
         return ()
@@ -3644,6 +3651,33 @@ def test_workspace_menu_restores_focus_and_search_scope(
             assert queries == [("x", from_tree)]
             await pilot.press("escape", "v")
             assert isinstance(app.screen, ViewSettingsDialog)
+
+    asyncio.run(run_app())
+
+
+def test_workspace_clean_and_rebase_options() -> None:
+    async def run_app() -> None:
+        repository = FixtureRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("backslash", "c")
+            assert repository.actions == [("clean", "", None)]
+
+            await pilot.press("backslash", "b")
+            dialog = app.screen
+            assert isinstance(dialog, RebaseDialog)
+            assert dialog.query_one("#rebase-fetch", Checkbox).value
+            assert dialog.query_one("#rebase-detect-merges", Checkbox).value
+            await pilot.press("escape")
+            assert repository.actions == [("clean", "", None)]
+
+            await pilot.press("backslash", "b")
+            await pilot.click("#rebase-fetch")
+            await pilot.click("#rebase-detect-merges")
+            await pilot.click("#confirm-rebase")
+            await app.workers.wait_for_complete()
+            assert repository.actions[-1] == ("rebase", "False", 0)
 
     asyncio.run(run_app())
 

@@ -80,7 +80,7 @@ under your user config directory. On Linux, this is
 
 | Key | Focus / selected item | Action |
 | --- | --- | --- |
-| **Backslash** | Either pane | Open the Workspace menu for Refresh, New Patch, Search, View Settings, and Quit. |
+| **Backslash** | Either pane | Open the Workspace menu for repository-wide commands. |
 | **Space** | Either pane | Open the Selection menu for the current item type. Greyed-out commands are unavailable in the item's current state. |
 | **/** | Either pane | Open [Search](#search) in the status area. |
 | **Tab / Shift+Tab** | Either pane | Move focus between the tree and diff preview. |
@@ -99,6 +99,8 @@ pressed in sequence.
 | --- | --- |
 | **r** | Refresh repository state. |
 | **n** | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
+| **c** | Run `stg clean` to remove empty patches. |
+| **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
 | **/** | Open [Search](#search) in the originating pane. |
 | **v** | Open [View Settings](#view-settings). |
 | **q** | Quit. |

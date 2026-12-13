@@ -136,6 +136,30 @@ class StGit:
         with self._mutate():
             return self.stg.uncommit(number=1)
 
+    def clean(self) -> str:
+        with self._track_stack_history():
+            return self.stg.clean()
+
+    def rebase(self, *, detect_merges: bool) -> str:
+        with self._track_stack_history():
+            return self.stg.rebase(detect_merges=detect_merges)
+
+    @contextmanager
+    def _track_stack_history(self) -> Generator[None]:
+        callback = self._after_mutation
+        if callback is None:
+            yield
+            return
+        previous = self.stg.stack_history()
+        try:
+            yield
+        finally:
+            current = self.stg.stack_history()
+            steps = current.index(previous[0]) if previous and previous[0] in current else 0
+            if steps:
+                # Count actual changes even when a rebase stops partway through.
+                callback(steps, None)
+
     def hide(self, name: str) -> str:
         with self._mutate():
             return self.stg.hide(name)

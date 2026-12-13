@@ -69,6 +69,16 @@ class StgCommands:
     def uncommit(self, *, number: int) -> str:
         return self.run("stg", "uncommit", "--number", str(number))
 
+    def clean(self) -> str:
+        return self.run("stg", "clean")
+
+    def rebase(self, *, detect_merges: bool) -> str:
+        return self.run("stg", "rebase", *(("-m",) if detect_merges else ()))
+
+    def stack_history(self) -> tuple[str, ...]:
+        output = self.run("stg", "log", "--full", "--color=never")
+        return tuple(line.split()[1] for line in output.splitlines() if line.startswith("commit "))
+
     def hide(self, name: str) -> str:
         return self.run("stg", "hide", self._patch_ref(name))
 

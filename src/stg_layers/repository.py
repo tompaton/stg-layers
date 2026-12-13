@@ -492,6 +492,14 @@ class StGitRepository:
         for popped_name in popped_patches:
             stg.push(popped_name, set_tree=True)
 
+    def clean(self) -> None:
+        self._run_stack_transaction(StGit.clean)
+
+    def rebase(self, *, fetch: bool, detect_merges: bool) -> None:
+        if fetch:
+            self.git.fetch()
+        self._run_stack_transaction(lambda stg: stg.rebase(detect_merges=detect_merges))
+
     def patch_operation(self, operation: str, patch_name: str | None = None) -> None:
         if operation not in {"push", "pop", "commit", "uncommit", "hide", "unhide", "delete"}:
             raise RepositoryError(f"Unknown patch operation {operation!r}.")

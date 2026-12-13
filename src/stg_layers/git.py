@@ -153,6 +153,9 @@ class Git:
     def head_commit(self) -> str:
         return self.git.rev_parse("HEAD")
 
+    def fetch(self) -> None:
+        self._run("git", "fetch")
+
     def recent_commits(self, revision: str, *, limit: int) -> tuple[Commit, ...]:
         output = self._run(
             "git",

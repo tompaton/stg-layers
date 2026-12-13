@@ -22,6 +22,7 @@ from stg_layers.dialogs import (
     DiscardChangesDialog,
     MoveTargetDialog,
     PatchMessageDialog,
+    RebaseDialog,
     ViewSettingsDialog,
 )
 from stg_layers.diff_preview import DiffPreview, DiffTextArea
@@ -152,6 +153,10 @@ class StackReader(Protocol):
     ) -> tuple[PatchChangeMoveResult, str | None]: ...
 
     def patch_operation(self, operation: str, patch_name: str | None = None) -> None: ...
+
+    def clean(self) -> None: ...
+
+    def rebase(self, *, fetch: bool, detect_merges: bool) -> None: ...
 
     def undo_stack_operation(self) -> None: ...
 
@@ -607,6 +612,8 @@ class StgLayersApp(App[None]):
             (
                 ("r", "Refresh repository", "refresh_stack"),
                 ("n", "New patch…", "create_patch"),
+                ("c", "Clean empty patches", "clean_stack"),
+                ("b", "Rebase…", "rebase_stack"),
                 ("/", "Search…", "start_search"),
                 ("v", "View Settings…", "view_settings"),
                 ("q", "Quit", "quit"),
@@ -1001,6 +1008,33 @@ class StgLayersApp(App[None]):
 
     def action_view_settings(self) -> None:
         self.push_screen(ViewSettingsDialog(self._view_settings), self._apply_view_settings)
+
+    async def action_clean_stack(self) -> None:
+        await self._run_workspace_stack_operation("Cleaning empty patches…", self.repository.clean)
+
+    def action_rebase_stack(self) -> None:
+        self.push_screen(RebaseDialog(), self._on_rebase_options)
+
+    def _on_rebase_options(self, options: tuple[bool, bool] | None) -> None:
+        if options is not None:
+            fetch, detect_merges = options
+            self.run_worker(
+                self._run_workspace_stack_operation(
+                    "Rebasing patch stack…",
+                    lambda: self.repository.rebase(fetch=fetch, detect_merges=detect_merges),
+                ),
+                exclusive=True,
+            )
+
+    async def _run_workspace_stack_operation(
+        self, status: str, operation: Callable[[], None]
+    ) -> None:
+        if not await self._ensure_repository_ready():
+            return
+        self._show_status(status)
+        async with self._handle_repository_conflict_error():
+            await asyncio.to_thread(operation)
+            await self._load_stack()
 
     def _apply_view_settings(self, settings: ViewSettings | None) -> None:
         if settings is None:

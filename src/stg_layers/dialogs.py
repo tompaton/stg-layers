@@ -102,6 +102,44 @@ class ViewSettingsDialog(ModalScreen[ViewSettings | None]):
         )
 
 
+class RebaseDialog(ModalScreen[tuple[bool, bool] | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    DEFAULT_CSS = """
+    RebaseDialog { align: center middle; }
+    #rebase-dialog {
+        width: 44;
+        max-width: 95%;
+        height: auto;
+        border: round $primary;
+        background: $surface;
+        padding: 1 2;
+    }
+    #rebase-actions { height: auto; align-horizontal: right; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="rebase-dialog"):
+            yield Static("Rebase patch stack")
+            yield Checkbox("Fetch first", value=True, id="rebase-fetch")
+            yield Checkbox("Detect merged patches", value=True, id="rebase-detect-merges")
+            with Horizontal(id="rebase-actions"):
+                yield Button("Cancel", id="cancel-rebase")
+                yield Button("Rebase", id="confirm-rebase", variant="primary")
+
+    @on(Button.Pressed, "#confirm-rebase")
+    def confirm(self) -> None:
+        self.dismiss(
+            (
+                self.query_one("#rebase-fetch", Checkbox).value,
+                self.query_one("#rebase-detect-merges", Checkbox).value,
+            )
+        )
+
+    @on(Button.Pressed, "#cancel-rebase")
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class PatchMessageDialog(ModalScreen[str | None]):
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
     DEFAULT_CSS = """
