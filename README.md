@@ -52,32 +52,6 @@ Patch status markers are:
 | `-` | Unapplied patch |
 | `~` | Hidden patch |
 
-## View Settings
-
-Press **Backslash**, then **v** from either pane to open View Settings. Select **Apply** to use your
-choices, or press **Escape** or select **Cancel** to keep the current settings.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| **Display order** | Newest first | Shows Unstaged changes → Staged changes → Patch stack, with patches newest to oldest. **Oldest first** reverses the section and patch order. |
-| **Show Hidden patches** | On | Shows hidden patches in the tree. |
-| **Show Unapplied patches** | On | Shows unapplied patches in the tree. |
-| **Wrap lines in diff preview** | Off | Wraps long lines to fit the diff pane. |
-| **Show diff preview line numbers** | On | Shows the old and new file line numbers in the diff gutter. |
-
-When a filter omits patches, the end of the patch stack shows the count for that
-status, for example, `2 Hidden patches not shown` or
-`1 Unapplied patches not shown`. Filters stay active when you refresh.
-
-View Settings are saved when you select **Apply** and restored when you relaunch
-the app. They are shared across repositories and stored in `stg-layers/config.toml`
-under your user config directory. On Linux, this is
-`${XDG_CONFIG_HOME:-$HOME/.config}/stg-layers/config.toml`.
-
-The app also remembers which tree nodes are expanded or collapsed when it
-closes. This state is stored per repository and branch in `stg-layers/config-trees/`
-and restored for matching nodes when you reopen the app.
-
 ## Keyboard commands
 
 ### General and tree navigation
@@ -178,6 +152,23 @@ These commands apply when the **tree** is focused.
 | **Space → Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
 | **Space → m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
 | **Delete** or **Space → d** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
+
+### Conflict recovery
+
+If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed:
+
+| Button | Action |
+| --- | --- |
+| **Undo** | Restore the prior stack with `stg undo --hard` and retry restoring saved local changes. |
+| **Refresh** | Check again after resolving the conflict in another terminal. |
+| **Quit / q / Escape** | Quit to resolve the conflict outside the app. Any recovery stash is retained. |
+
+Stack operations preserve staged, unstaged, and untracked changes. A recovery
+stash is removed only after successful restoration; if a stash conflict is
+resolved manually, the stash remains as a backup. Existing unresolved index
+conflicts lock repository operations behind a **Refresh/Quit** dialog. While the
+dialog is open, it checks every two seconds and marks resolved files with a green
+tick. Select **Refresh** after resolving the conflicts to return to the stack.
 
 ### Patch preview
 
@@ -287,22 +278,31 @@ after the starting selection or diff line, wrapping to the first result as neede
 | **Escape** | Close search and return to the starting location. |
 | **Click the tree** | Cancel search and return to the starting location. |
 
-### Conflict recovery
+## View Settings
 
-If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed:
+Press **Backslash**, then **v** from either pane to open View Settings. Select **Apply** to use your
+choices, or press **Escape** or select **Cancel** to keep the current settings.
 
-| Button | Action |
-| --- | --- |
-| **Undo** | Restore the prior stack with `stg undo --hard` and retry restoring saved local changes. |
-| **Refresh** | Check again after resolving the conflict in another terminal. |
-| **Quit / q / Escape** | Quit to resolve the conflict outside the app. Any recovery stash is retained. |
+| Setting | Default | Effect |
+| --- | --- | --- |
+| **Display order** | Newest first | Shows Unstaged changes → Staged changes → Patch stack, with patches newest to oldest. **Oldest first** reverses the section and patch order. |
+| **Show Hidden patches** | On | Shows hidden patches in the tree. |
+| **Show Unapplied patches** | On | Shows unapplied patches in the tree. |
+| **Wrap lines in diff preview** | Off | Wraps long lines to fit the diff pane. |
+| **Show diff preview line numbers** | On | Shows the old and new file line numbers in the diff gutter. |
 
-Stack operations preserve staged, unstaged, and untracked changes. A recovery
-stash is removed only after successful restoration; if a stash conflict is
-resolved manually, the stash remains as a backup. Existing unresolved index
-conflicts lock repository operations behind a **Refresh/Quit** dialog. While the
-dialog is open, it checks every two seconds and marks resolved files with a green
-tick. Select **Refresh** after resolving the conflicts to return to the stack.
+When a filter omits patches, the end of the patch stack shows the count for that
+status, for example, `2 Hidden patches not shown` or
+`1 Unapplied patches not shown`. Filters stay active when you refresh.
+
+View Settings are saved when you select **Apply** and restored when you relaunch
+the app. They are shared across repositories and stored in `stg-layers/config.toml`
+under your user config directory. On Linux, this is
+`${XDG_CONFIG_HOME:-$HOME/.config}/stg-layers/config.toml`.
+
+The app also remembers which tree nodes are expanded or collapsed when it
+closes. This state is stored per repository and branch in `stg-layers/config-trees/`
+and restored for matching nodes when you reopen the app.
 
 ## Automatic refresh
 
