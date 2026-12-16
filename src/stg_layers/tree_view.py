@@ -15,6 +15,7 @@ ACTIVE_SEARCH_MATCH_STYLE = "bold black on bright_yellow"
 
 
 class LayerTree(Tree[TreeItem]):
+    restoring_cursor = False
     _search_spans: dict[TreeNode[TreeItem], tuple[tuple[int, int], ...]]
     _active_search_node: TreeNode[TreeItem] | None = None
 
@@ -133,7 +134,12 @@ class LayerTree(Tree[TreeItem]):
         expansion_fallback_path: str | None = None,
         history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
         saved_expansion: TreeExpansion | None = None,
+        restore_cursor: bool = True,
     ) -> None:
+        # Textual may highlight a temporary row while rebuilding the visible lines.
+        self.restoring_cursor = not restore_cursor and bool(
+            self.cursor_node and self.cursor_node.data
+        )
         self._remembered_expansion = (
             saved_expansion if saved_expansion is not None else self.expansion_state()
         )
@@ -150,7 +156,9 @@ class LayerTree(Tree[TreeItem]):
         )
         if state.selection is not None or state.expansion_states:
             self.call_after_refresh(
-                self._restore_tree_state, state.selection, state.expansion_states
+                self._restore_tree_state,
+                state.selection if restore_cursor else None,
+                state.expansion_states,
             )
 
     def _restore_tree_state(
@@ -196,5 +204,6 @@ class LayerTree(Tree[TreeItem]):
             if ancestor.data is not None and ancestor.data.is_directory:
                 ancestor.expand()
             ancestor = ancestor.parent
+        self.restoring_cursor = False
         self.move_cursor(node, animate=False)
         self.post_message(self.NodeHighlighted(node))

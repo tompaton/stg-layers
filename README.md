@@ -306,8 +306,10 @@ and restored for matching nodes when you reopen the app.
 
 ## Automatic refresh
 
-The repository is checked every two seconds for changes. Automatic refresh
-pauses while the search prompt is open.
+The repository is checked every two seconds for changes. Refresh keeps the
+current selection and preview when possible. An open search updates its results
+and stays on the current match. If that match disappears, search moves to the
+next match, wrapping to the first when needed.
 
 ## Development
 

@@ -1,6 +1,6 @@
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import islice
 from typing import TYPE_CHECKING
 
@@ -14,6 +14,7 @@ from textual.widgets.text_area import Selection
 from stg_layers.diff_preview import DiffPreview, DiffTextArea
 from stg_layers.file_preview import FilePreview, HunkLocation
 from stg_layers.models import TreeItem
+from stg_layers.refresh import locate, remap_selection
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import iter_nodes
 
@@ -260,7 +261,63 @@ class Search:
             self._clear_pending_query()
             self._apply_query(query)
 
-    def _apply_query(self, query: str) -> None:
+    def refresh(self, nodes: list[TreeNode[TreeItem]]) -> bool:
+        """Rebind the cancel destination and current match to the new tree."""
+        origin = self._origin
+        if origin is None:
+            return False
+        self._clear_pending_query()
+        node, _ = locate(nodes, origin.node.data if origin.node else None, origin.selection.end[0])
+        if node is None and origin.node is not None and nodes:
+            node = nodes[0]
+        start, row = locate(
+            nodes, origin.search_node.data if origin.search_node else None, origin.search_row
+        )
+        item = node.data if node else None
+        selection = origin.selection
+        if isinstance(origin.preview, DiffPreview) and origin.shown_item and item:
+            selection = remap_selection(selection, origin.shown_item.diff_text, item.diff_text)
+        self._origin = replace(
+            origin,
+            node=node,
+            shown_item=item,
+            selection=selection,
+            search_node=start or node,
+            search_row=row,
+            tree_order={n: i for i, n in enumerate(nodes)},
+        )
+        current = self._results[self._current_index] if self._current_index is not None else None
+        query = self.app.query_one("#search-input", Input).value
+        self._apply_query(query, current=current, previous=origin)
+        return self._current_index is not None
+
+    def _resume_index(self, match: TreeMatch | DiffMatch, previous: SearchOrigin) -> int:
+        origin = self._origin
+        assert origin is not None
+        row = match.row if isinstance(match, DiffMatch) else -1
+        node, row = locate(list(origin.tree_order), match.node.data, row, forward=True)
+        if node is not None:
+            return self._starting_index(replace(origin, search_node=node, search_row=row - 1)) or 0
+
+        # The whole item disappeared. Continue at the next surviving result in tree order.
+        ranks = {n.data.selection_key: i for n, i in previous.tree_order.items() if n.data}
+        old_rank = previous.tree_order[match.node]
+        return next(
+            (
+                i
+                for i, result in enumerate(self._results)
+                if result.node.data and ranks.get(result.node.data.selection_key, -1) > old_rank
+            ),
+            0,
+        )
+
+    def _apply_query(
+        self,
+        query: str,
+        *,
+        current: TreeMatch | DiffMatch | None = None,
+        previous: SearchOrigin | None = None,
+    ) -> None:
         origin = self._origin
         assert origin is not None
         self._pending_jump = None
@@ -272,7 +329,12 @@ class Search:
         self._truncated = len(results) > self.RESULT_LIMIT
         self._results = results[: self.RESULT_LIMIT]
         self._current_index = self._starting_index(origin)
-        self._show_current_match()
+        if self._results and current is not None and previous is not None:
+            self._current_index = self._resume_index(current, previous)
+        if previous is None:
+            self._show_current_match()
+        else:
+            self.app.query_one(LayerTree).call_after_refresh(self._show_current_match)
 
     def _starting_index(self, origin: SearchOrigin) -> int | None:
         if not self._results:
@@ -314,6 +376,9 @@ class Search:
         origin = self._origin
         assert origin is not None
         preview = origin.preview
+        if isinstance(preview, FilePreview) and not preview.display:
+            self.app.query_one(DiffPreview).display = False
+            preview.display = True
         target = match.node.parent if isinstance(preview, FilePreview) else match.node
         assert target is not None
         self._pending_jump = match

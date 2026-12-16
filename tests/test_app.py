@@ -4376,7 +4376,7 @@ def test_automatic_refresh_waits_until_idle(reason: str) -> None:
 
 
 @pytest.mark.parametrize("exit_key", ["enter", "escape"])
-def test_search_pins_tree_until_search_finishes(exit_key: str) -> None:
+def test_search_refreshes_tree_and_restores_rebuilt_origin(exit_key: str) -> None:
     async def run_app() -> None:
         fixture = FixtureRepository()
         repository = MutableFixtureRepository(
@@ -4398,12 +4398,14 @@ def test_search_pins_tree_until_search_finishes(exit_key: str) -> None:
 
             repository.staged[1] = fixture._file_change("match-new.py", "old", "new")
             await app._refresh_changed_repository()
-            assert staged.children[1] is old
+            await pilot.pause()
+            origin, new, other = tree.root.children[1].children
+            assert tree.cursor_node is other
             assert not await app.run_action("refresh_stack")
             assert not await app.run_action("view_settings")
             await pilot.press("down")
-            assert tree.cursor_node is other
-            await pilot.press(exit_key)
+            assert tree.cursor_node is new
+            await pilot.press("up", exit_key)
             assert tree.cursor_node is (other if exit_key == "enter" else origin)
 
             await app._refresh_changed_repository()
@@ -5570,5 +5572,116 @@ def test_move_target_patch_order_matches_tree(
                 assert label.spans == node.label.spans
             assert app.newest_first is not reverse_order
             await pilot.press("escape")
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("file_view", [False, True])
+def test_auto_refresh_follows_hunk_and_file_across_layers(file_view: bool) -> None:
+    def change(body: str) -> FileChange:
+        return parse_diff("staged", "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n" + body)[0]
+
+    async def run_app() -> None:
+        repository = MutableFixtureRepository(staged=(change("@@ -20 +20 @@\n-old\n+keep\n"),))
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree, diff = await _select_first_staged_file(app, pilot)
+            assert tree.cursor_node is not None
+            tree.move_cursor(tree.cursor_node.children[0])
+            await pilot.pause()
+            diff.focus()
+            diff.move_cursor((2, 0))
+            if file_view:
+                await pilot.press("f")
+            preview = app.query_one(FilePreview) if file_view else diff
+            await pilot.pause()
+            assert "keep" in preview.document[preview.cursor_location[0]]
+            repository.staged.clear()
+            repository.unstaged.append(
+                change(
+                    "@@ -1 +1 @@\n-first\n+other\n"
+                    "@@ -19,2 +19,3 @@\n context\n-old\n+extra\n+keep\n"
+                )
+            )
+            await app._refresh_changed_repository()
+            await pilot.pause()
+            assert tree.cursor_node is not None and tree.cursor_node.data is not None
+            assert tree.cursor_node.data.hunk_index == 1
+            assert tree.cursor_node.data.change_area == "unstaged"
+            assert preview.display and preview.has_focus
+            assert "keep" in preview.document[preview.cursor_location[0]]
+            repository.unstaged.clear()
+            await app._refresh_changed_repository()
+            await pilot.pause()
+            assert diff.display and diff.has_focus
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("file_view", [False, True])
+def test_auto_refresh_diff_search_keeps_match_then_advances_and_wraps(file_view: bool) -> None:
+    async def run_app() -> None:
+        repository = MutableFixtureRepository()
+        repository.staged = [
+            repository._file_change(path, "old", "needle " + path)
+            for path in ("a.py", "b.py", "c.py")
+        ]
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree, diff = await _select_first_staged_file(app, pilot)
+            diff.focus()
+            if file_view:
+                await pilot.press("f")
+            preview = app.query_one(FilePreview) if file_view else diff
+            await pilot.press("slash", *"needle")
+            await pilot.pause(0.3)
+            await pilot.press("down")
+            assert tree.cursor_node is not None and tree.cursor_node.data is not None
+            assert tree.cursor_node.data.file_path == "b.py"
+            repository.staged.insert(0, repository._file_change("0.py", "old", "needle 0.py"))
+            for path in ("b.py", "c.py", "0.py"):
+                await app._refresh_changed_repository()
+                await pilot.pause()
+                assert tree.cursor_node is not None and tree.cursor_node.data is not None
+                assert tree.cursor_node.data.file_path == path
+                assert preview.display
+                assert path in preview.document[preview.cursor_location[0]]
+                repository.staged = [f for f in repository.staged if f.path != path]
+            await pilot.press("escape")
+            assert tree.cursor_node is not None and tree.cursor_node.data is not None
+            assert tree.cursor_node.data.file_path == "a.py"
+            assert preview.has_focus
+
+    asyncio.run(run_app())
+
+
+def test_refresh_search_follows_shifted_line_then_wraps_after_line_removal() -> None:
+    def change(*lines: str) -> FileChange:
+        return parse_diff(
+            "staged",
+            "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n"
+            f"@@ -1 +1,{len(lines)} @@\n-old\n" + "".join(f"+needle {line}\n" for line in lines),
+        )[0]
+
+    async def run_app() -> None:
+        repository = MutableFixtureRepository(staged=(change("first", "last"),))
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            _, diff = await _select_first_staged_file(app, pilot)
+            diff.focus()
+            await pilot.press("slash", *"needle")
+            await pilot.pause(0.3)
+            await pilot.press("down")
+            for lines, expected in (
+                (("first", "middle", "last"), "last"),
+                (("first", "middle"), "first"),
+            ):
+                repository.staged[0] = change(*lines)
+                await app._refresh_changed_repository()
+                await pilot.pause()
+                assert diff.document[diff.cursor_location[0]] == f"+needle {expected}"
 
     asyncio.run(run_app())

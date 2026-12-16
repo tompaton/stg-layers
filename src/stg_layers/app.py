@@ -13,6 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
+from textual.widgets.text_area import Selection
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
 from stg_layers.command_menu import CommandMenu, MenuCommand
@@ -38,6 +39,7 @@ from stg_layers.models import (
     TreeItem,
 )
 from stg_layers.partial_diff import HunkLineSelection
+from stg_layers.refresh import locate, remap_selection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
 from stg_layers.settings import (
@@ -408,7 +410,6 @@ class StgLayersApp(App[None]):
     async def _refresh_changed_repository(self) -> None:
         if (
             self._repository_busy
-            or self._search.active
             or self.workers
             or len(self.screen_stack) > 1
             or self._conflict_locked
@@ -428,6 +429,8 @@ class StgLayersApp(App[None]):
 
     @on(Tree.NodeHighlighted)
     def on_tree_node_highlighted(self, event: Tree.NodeHighlighted[TreeItem]) -> None:
+        if isinstance(event.control, LayerTree) and event.control.restoring_cursor:
+            return
         if event.node is event.control.cursor_node:
             self._show_tree_item(event.node.data)
             self._request_commit_details(event.node.data)
@@ -474,8 +477,8 @@ class StgLayersApp(App[None]):
             if node is tree.cursor_node:
                 self._show_tree_item(node.data)
 
-    def _show_tree_item(self, item: TreeItem | None) -> None:
-        if item == self._shown_item:
+    def _show_tree_item(self, item: TreeItem | None, *, refreshing: bool = False) -> None:
+        if item == self._shown_item and not refreshing:
             return
         preview = self.query_one("#diff-view", DiffPreview)
         if item is None:
@@ -488,7 +491,7 @@ class StgLayersApp(App[None]):
         self._shown_item = item
         if preview.display:
             self.query_one("#selection-title", Static).update(item.title)
-        elif item.is_file or same_selection:
+        elif item.is_file or same_selection or (refreshing and item.file_path):
             self._refresh_file_preview()
         else:
             self._close_file_preview()
@@ -872,9 +875,9 @@ class StgLayersApp(App[None]):
         only_if_changed: bool = False,
     ) -> None:
         async def on_error(error: RepositoryError) -> None:
-            self._loaded_data = None
-            self._refresh_file_preview()
             if not only_if_changed:
+                self._loaded_data = None
+                self._refresh_file_preview()
                 await self._show_error(error)
 
         async with self._report_repository_errors(on_error=on_error):
@@ -916,8 +919,10 @@ class StgLayersApp(App[None]):
             }
             self._loaded_identity = identity
             self.sub_title = self.repository.remote_url or ""
-            self.query_one("#patch-tree", LayerTree).root.set_label(self._repository_label())
-            self.query_one("#patch-tree", LayerTree).populate(
+            tree = self.query_one("#patch-tree", LayerTree)
+            tree.root.set_label(self._repository_label())
+            previous = tree.cursor_node.data if tree.cursor_node else None
+            tree.populate(
                 patches,
                 staged,
                 unstaged,
@@ -927,11 +932,58 @@ class StgLayersApp(App[None]):
                 expansion_fallback_path=expansion_fallback_path,
                 history=self._history_entries(),
                 saved_expansion=self._load_tree_state(),
+                restore_cursor=not only_if_changed,
             )
-            self._refresh_file_preview()
+            if only_if_changed:
+                self._restore_after_refresh(tree, previous)
+            else:
+                self._refresh_file_preview()
             count = len(patches)
             order = "newest first" if self.newest_first else "oldest first"
             self._show_status(f"Loaded {count} patch{'es' if count != 1 else ''} ({order}).")
+
+    def _restore_after_refresh(self, tree: LayerTree, previous: TreeItem | None) -> None:
+        nodes = walk_nodes(tree.root)
+        file_view = self.query_one(FilePreview)
+        diff = self.query_one(DiffPreview)
+        preview = file_view if file_view.display else diff
+        selection, scroll, text = preview.selection, preview.scroll_offset, preview.text
+        source_row = diff.cursor_location[0]
+        if file_view.display and previous and previous.is_hunk:
+            location = file_view.hunk_at_cursor(previous)
+            if location and location.matches(previous):
+                source_row = location.row
+        node, row = locate(nodes, previous, source_row)
+        if node is None and previous is not None and nodes:
+            node = nodes[0]
+        if node is not None:
+            item = node.data
+            self._show_tree_item(item, refreshing=file_view.display)
+            if (
+                item
+                and previous
+                and (
+                    item.matches_selection(previous)
+                    or (item.file_path and item.file_path == previous.file_path)
+                )
+            ):
+                restored = remap_selection(selection, text, preview.text)
+                if (
+                    preview is diff
+                    and item.is_hunk
+                    and row >= 0
+                    and selection.start[0] == selection.end[0]
+                ):
+                    restored = Selection.cursor((row, 0))
+                preview.selection = restored
+                preview.scroll_to(
+                    scroll.x,
+                    scroll.y + restored.end[0] - selection.end[0],
+                    animate=False,
+                    immediate=True,
+                )
+        if not self._search.refresh(nodes) and node is not None:
+            tree.call_after_refresh(tree.reveal_selection, node)
 
     async def _show_error(self, _error: RepositoryError) -> None:
         tree = self.query_one("#patch-tree", Tree)
