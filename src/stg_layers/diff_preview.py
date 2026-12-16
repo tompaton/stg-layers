@@ -1,5 +1,6 @@
 import re
 from collections.abc import Mapping
+from typing import TYPE_CHECKING
 
 from rich.segment import Segment
 from rich.style import Style
@@ -14,8 +15,11 @@ from stg_layers.errors import RepositoryError
 from stg_layers.git import parse_diff
 from stg_layers.models import TreeItem
 from stg_layers.partial_diff import HunkLineSelection
-from stg_layers.tree_view import ACTIVE_SEARCH_MATCH_STYLE, SEARCH_MATCH_STYLE, LayerTree
+from stg_layers.tree_view import ACTIVE_SEARCH_MATCH_STYLE, SEARCH_MATCH_STYLE
 from stg_layers.tree_walker import walk_nodes
+
+if TYPE_CHECKING:
+    from stg_layers.app import StgLayersApp
 
 _DIFF_LINE_STYLES = (
     (("+",), Style(color="#98c379")),
@@ -48,7 +52,28 @@ def diff_line_numbers(text: str) -> dict[int, tuple[int | None, int | None]]:
     return numbers
 
 
+def remap_selection(selection: Selection, before: str, after: str) -> Selection:
+    """Follow moved lines, keeping the nearest occurrence for repeated text."""
+    if before == after:
+        return selection
+    old, new = before.splitlines(), after.splitlines()
+
+    def move(point: tuple[int, int]) -> tuple[int, int]:
+        row, column = point
+        if row < len(old) and old[row]:
+            rows = (i for i, line in enumerate(new) if line == old[row])
+            row = min(rows, key=lambda i: abs(i - row), default=row)
+        return row, column
+
+    return Selection(move(selection.start), move(selection.end))
+
+
 class DiffTextArea(TextArea):
+    if TYPE_CHECKING:
+
+        @property
+        def app(self) -> StgLayersApp: ...
+
     BINDINGS = [
         Binding("f", "app.toggle_file_view", "File view", priority=True, show=True),
         Binding("shift+up,shift+left", "extend_line_selection(False)", show=False, priority=True),
@@ -73,6 +98,20 @@ class DiffTextArea(TextArea):
             compact=True,
             id=id,
         )
+
+    def restore_selection(
+        self, selection: Selection, scroll: Offset, text: str, item: TreeItem, row: int
+    ) -> None:
+        restored = self._selection_after_refresh(selection, text, item, row)
+        self.selection = restored
+        self.scroll_to(
+            scroll.x, scroll.y + restored.end[0] - selection.end[0], animate=False, immediate=True
+        )
+
+    def _selection_after_refresh(
+        self, selection: Selection, text: str, item: TreeItem, row: int
+    ) -> Selection:
+        return remap_selection(selection, text, self.text)
 
     def load_text(self, text: str) -> None:
         self.load_diff(text)
@@ -219,6 +258,44 @@ class DiffPreview(DiffTextArea):
         Binding("delete", "discard_preview_lines", "Discard lines", priority=True, show=False),
     ]
 
+    def show_item(self, item: TreeItem, *, same_selection: bool, refreshing: bool) -> None:
+        if self.display:
+            self.app._show_selection_title(item.title)
+        scroll = self.scroll_offset
+        selection = self.selection
+        self.load_diff(item.diff_text or "No text diff available.", header=item.commit_header)
+        # Automatic refresh restores the selection after remapping changed lines.
+        if refreshing and same_selection and self.display:
+            return
+        if same_selection:
+            self.selection = selection
+            self.scroll_to(scroll.x, scroll.y, animate=False, immediate=True)
+        else:
+            self.scroll_home(animate=False, immediate=True)
+
+    def source_row(self, item: TreeItem | None) -> int:
+        return self.cursor_location[0]
+
+    def _selection_after_refresh(
+        self, selection: Selection, text: str, item: TreeItem, row: int
+    ) -> Selection:
+        if item.is_hunk and row >= 0 and selection.start[0] == selection.end[0]:
+            return Selection.cursor((row, 0))
+        return super()._selection_after_refresh(selection, text, item, row)
+
+    def toggle_view(self) -> None:
+        node = self.app.patch_tree.cursor_node
+        item = node.data if node is not None else None
+        file_view = self.app.file_view
+        if item is None or not file_view.can_show(item):
+            return
+        self.app._show_tree_item(item)
+        source_row = self.cursor_location[0] if self.has_focus else 1
+        file_view.open_view()
+        file_view.focus()
+        if item.is_hunk:
+            file_view.call_after_refresh(file_view.jump_to_hunk, item, source_row)
+
     def action_next_hunk(self) -> None:
         self._navigate_hunk(forward=True)
 
@@ -254,7 +331,7 @@ class DiffPreview(DiffTextArea):
         raise RepositoryError("Select lines within a single diff hunk.")
 
     def _navigate_hunk(self, *, forward: bool) -> None:
-        tree = self.app.query_one("#patch-tree", LayerTree)
+        tree = self.app.patch_tree
         nodes = walk_nodes(tree.root)
         current = tree.cursor_node
         index = nodes.index(current) if current in nodes else (-1 if forward else len(nodes))

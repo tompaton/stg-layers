@@ -15,6 +15,7 @@ from textual.widgets import Static
 
 from stg_layers.diff_preview import DiffTextArea, diff_line_numbers
 from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch, TreeItem
+from stg_layers.tree_walker import walk_nodes
 
 
 class _LineMap:
@@ -338,8 +339,128 @@ class FilePreview(DiffTextArea):
         self._shown_sticky_labels: list[tuple[str, str]] = []
         super().__init__(id=id, soft_wrap=soft_wrap, show_line_numbers=show_line_numbers)
 
-    async def action_move_file_layer(self, newer: bool) -> None:
-        await self.app.run_action(f"move_file_layer({newer})")
+    def show_item(self, item: TreeItem, *, same_selection: bool, refreshing: bool) -> None:
+        # Keep the hidden diff ready when returning from File view.
+        self.app.diff_view.show_item(item, same_selection=same_selection, refreshing=refreshing)
+        if item.is_file or same_selection or (refreshing and item.file_path):
+            self.refresh_item()
+        else:
+            self.close()
+
+    def can_show(self, item: TreeItem | None) -> bool:
+        return (
+            item is not None
+            and item.commit_id is None
+            and item.file_path is not None
+            and self.app._loaded_data is not None
+        )
+
+    def open_view(self) -> None:
+        self.app.diff_view.display = False
+        self.display = True
+        self.refresh_item()
+
+    def refresh_item(self) -> None:
+        if not self.display:
+            return
+        item = self.app._shown_item
+        if not self.can_show(item):
+            self.close()
+            return
+        assert item is not None and self.app._loaded_data is not None
+        path = item.require_file_path()
+        self.show_file(
+            path,
+            *self.app._loaded_data,
+            selected_patch=item.patch_name,
+            selected_area=item.change_area,
+        )
+        self.app._show_selection_title(f"File: {path}")
+
+    def source_row(self, item: TreeItem | None) -> int:
+        if item and item.is_hunk:
+            location = self.hunk_at_cursor(item)
+            if location and location.matches(item):
+                return location.row
+        return self.app.diff_view.cursor_location[0]
+
+    def close(self) -> None:
+        if not self.display:
+            return
+        restore_focus = self.has_focus
+        self.display = False
+        self.update_sticky_header()
+        preview = self.app.diff_view
+        preview.display = True
+        if self.app._shown_item is not None:
+            self.app._show_selection_title(self.app._shown_item.title)
+        if restore_focus:
+            preview.focus()
+
+    def toggle_view(self) -> None:
+        item = self.app._shown_item
+        location = self.hunk_at_cursor(item) if self.has_focus and item else None
+        self.close()
+        if location is None or item is None:
+            return
+        tree = self.app.patch_tree
+        target = next(
+            (
+                node
+                for node in walk_nodes(tree.root)
+                if node.data is not None
+                and node.data.file_path == item.file_path
+                and location.matches(node.data)
+            ),
+            None,
+        )
+        if target is None or target.data is None:
+            return
+        self.app._show_tree_item(target.data)
+        tree.reveal_selection(target)
+        preview = self.app.diff_view
+        preview.call_after_refresh(preview.move_cursor, (location.row, 0))
+
+    def action_move_file_layer(self, newer: bool) -> None:
+        if not self.display:
+            return
+        tree = self.app.patch_tree
+        current = tree.cursor_node
+        item = current.data if current is not None else None
+        if item is None or item.file_path is None:
+            return
+        file_nodes = [
+            node
+            for node in walk_nodes(tree.root)
+            if node.data is not None and node.data.is_file and node.data.file_path == item.file_path
+        ]
+        index = next(
+            (
+                index
+                for index, node in enumerate(file_nodes)
+                if node.data is not None and node.data.same_context_as(item)
+            ),
+            None,
+        )
+        if index is None:
+            return
+        candidates = (
+            reversed(file_nodes[:index])
+            if newer == self.app.newest_first
+            else iter(file_nodes[index + 1 :])
+        )
+        applied = self.app._applied_patch_names()
+        target = next(
+            (
+                node
+                for node in candidates
+                if node.data is not None
+                and (node.data.change_area or node.data.patch_name in applied)
+            ),
+            None,
+        )
+        if target is not None:
+            tree.reveal_selection(target)
 
     def load_text(self, text: str) -> None:
         self._header_guides = None

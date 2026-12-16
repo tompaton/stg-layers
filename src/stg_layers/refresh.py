@@ -1,29 +1,12 @@
 """Locate a selection in a rebuilt repository tree."""
 
 from textual.widgets._tree import TreeNode
-from textual.widgets.text_area import Selection
 
 from stg_layers.diff_preview import diff_line_numbers
 from stg_layers.models import TreeItem
 from stg_layers.tree_walker import find_selection_node
 
 Node = TreeNode[TreeItem]
-
-
-def remap_selection(selection: Selection, before: str, after: str) -> Selection:
-    """Follow moved lines, keeping the nearest occurrence for repeated text."""
-    if before == after:
-        return selection
-    old, new = before.splitlines(), after.splitlines()
-
-    def move(point: tuple[int, int]) -> tuple[int, int]:
-        row, column = point
-        if row < len(old) and old[row]:
-            rows = (i for i, line in enumerate(new) if line == old[row])
-            row = min(rows, key=lambda i: abs(i - row), default=row)
-        return row, column
-
-    return Selection(move(selection.start), move(selection.end))
 
 
 def _line_position(text: str, row: int) -> tuple[int, int]:

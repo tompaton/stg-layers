@@ -1604,6 +1604,7 @@ def test_file_view_toggles_to_the_hunk_at_the_current_line() -> None:
             tree.focus()
             await pilot.press("f")
             file_preview = app.query_one("#file-view", FilePreview)
+            assert app.active_preview is file_preview
             assert file_preview.has_focus
             assert "Patch: older" in file_preview.text
             assert file_preview.document.get_line(file_preview.cursor_location[0]) == " three"
@@ -1612,11 +1613,13 @@ def test_file_view_toggles_to_the_hunk_at_the_current_line() -> None:
             file_preview.move_cursor((row, 0))
             await pilot.press("f")
             patch_preview = app.query_one("#diff-view", TextArea)
+            assert app.active_preview is patch_preview
             assert patch_preview.has_focus
             assert tree.cursor_node is hunks["older"]
             assert patch_preview.cursor_location[0] == 2
 
             await pilot.press("f")
+            assert app.active_preview is file_preview
             assert file_preview.has_focus
             assert file_preview.document.get_line(file_preview.cursor_location[0]) == "+first"
 
@@ -5683,5 +5686,28 @@ def test_refresh_search_follows_shifted_line_then_wraps_after_line_removal() -> 
                 await app._refresh_changed_repository()
                 await pilot.pause()
                 assert diff.document[diff.cursor_location[0]] == f"+needle {expected}"
+
+    asyncio.run(run_app())
+
+
+def test_file_view_refreshes_other_layers_when_selected_file_is_unchanged() -> None:
+    async def run_app() -> None:
+        repository = MutableFixtureRepository()
+        repository.staged.append(repository._file_change("shared.py", "before", "staged"))
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree, diff = await _select_first_staged_file(app, pilot)
+            await pilot.press("f")
+            assert app.active_preview is app.file_view
+            repository.unstaged.append(repository._file_change("shared.py", "staged", "working"))
+            await app._refresh_changed_repository()
+            await pilot.pause()
+            assert tree.cursor_node is not None and tree.cursor_node.data is not None
+            assert tree.cursor_node.data.is_staged
+            assert app.active_preview is app.file_view
+            assert "working" in app.file_view.text
+            assert "working" not in diff.text
+            assert "+staged" in diff.text
 
     asyncio.run(run_app())

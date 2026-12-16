@@ -11,10 +11,10 @@ from textual.widgets import Input, Static
 from textual.widgets._tree import TreeNode
 from textual.widgets.text_area import Selection
 
-from stg_layers.diff_preview import DiffPreview, DiffTextArea
+from stg_layers.diff_preview import DiffPreview, DiffTextArea, remap_selection
 from stg_layers.file_preview import FilePreview, HunkLocation
 from stg_layers.models import TreeItem
-from stg_layers.refresh import locate, remap_selection
+from stg_layers.refresh import locate
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import iter_nodes
 
@@ -88,10 +88,8 @@ class Search:
         focused = self.app.focused
         if self.active or not isinstance(focused, (LayerTree, DiffTextArea)):
             return
-        tree = self.app.query_one("#patch-tree", LayerTree)
-        preview = self.app.query_one("#file-view", FilePreview)
-        if not preview.display:
-            preview = self.app.query_one("#diff-view", DiffPreview)
+        tree = self.app.patch_tree
+        preview = self.app.active_preview
         search_node, search_row = self._starting_position(focused, tree, preview)
         self._origin = SearchOrigin(
             focused,
@@ -174,7 +172,7 @@ class Search:
         )
 
     def _find_matches(self, query: str, *, from_tree: bool) -> tuple[TreeMatch | DiffMatch, ...]:
-        tree = self.app.query_one("#patch-tree", LayerTree)
+        tree = self.app.patch_tree
         pattern = re.compile(re.escape(query), re.IGNORECASE)
         origin = self._origin
         applied = (
@@ -334,7 +332,7 @@ class Search:
         if previous is None:
             self._show_current_match()
         else:
-            self.app.query_one(LayerTree).call_after_refresh(self._show_current_match)
+            self.app.patch_tree.call_after_refresh(self._show_current_match)
 
     def _starting_index(self, origin: SearchOrigin) -> int | None:
         if not self._results:
@@ -358,7 +356,7 @@ class Search:
             self._show_current_match()
 
     def _show_current_match(self) -> None:
-        tree = self.app.query_one("#patch-tree", LayerTree)
+        tree = self.app.patch_tree
         active = self._results[self._current_index] if self._current_index is not None else None
         tree.show_search_matches(
             {match.node: match.spans for match in self._results if isinstance(match, TreeMatch)},
@@ -376,9 +374,6 @@ class Search:
         origin = self._origin
         assert origin is not None
         preview = origin.preview
-        if isinstance(preview, FilePreview) and not preview.display:
-            self.app.query_one(DiffPreview).display = False
-            preview.display = True
         target = match.node.parent if isinstance(preview, FilePreview) else match.node
         assert target is not None
         self._pending_jump = match
@@ -393,6 +388,8 @@ class Search:
         self._pending_jump = None
         self.app._show_tree_item(target.data)
         if isinstance(preview, FilePreview):
+            if not preview.display:
+                preview.open_view()
             item = match.node.data
             assert item is not None
             preview.jump_to_hunk(item, match.row, for_search=True)
@@ -450,7 +447,7 @@ class Search:
         self._current_index = None
         self._truncated = False
         origin.preview.show_search_matches({}, None)
-        self.app.query_one("#patch-tree", LayerTree).show_search_matches({}, None)
+        self.app.patch_tree.show_search_matches({}, None)
         self.app.query_one("#search-input", Input).clear()
         self.app.query_one("#search-bar", Horizontal).display = False
         self.app.query_one("#status", Static).display = True
@@ -463,23 +460,21 @@ class Search:
 
     def _restore_origin(self, origin: SearchOrigin) -> None:
         app = self.app
-        tree = app.query_one("#patch-tree", LayerTree)
+        tree = app.patch_tree
         if origin.node is None:
             tree.move_cursor(None)
         else:
             tree.restore_selection(origin.node)
         if origin.shown_item is None:
             app._shown_item = None
-            app.query_one("#selection-title", Static).update(app.EMPTY_PREVIEW_TITLE)
+            app._show_selection_title(app.EMPTY_PREVIEW_TITLE)
             origin.preview.load_text("")
         else:
             app._show_tree_item(origin.shown_item)
         if isinstance(origin.preview, FilePreview):
-            app.query_one("#diff-view", DiffPreview).display = False
-            origin.preview.display = True
-            app._refresh_file_preview()
+            origin.preview.open_view()
         else:
-            app._close_file_preview()
+            app.file_view.close()
         origin.focused.focus()
         origin.preview.selection = origin.selection
         tree.scroll_to(*origin.tree_scroll, animate=False, immediate=True)

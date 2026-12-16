@@ -13,7 +13,6 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
-from textual.widgets.text_area import Selection
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
 from stg_layers.command_menu import CommandMenu, MenuCommand
@@ -39,7 +38,7 @@ from stg_layers.models import (
     TreeItem,
 )
 from stg_layers.partial_diff import HunkLineSelection
-from stg_layers.refresh import locate, remap_selection
+from stg_layers.refresh import locate
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
 from stg_layers.settings import (
@@ -309,6 +308,23 @@ class StgLayersApp(App[None]):
         return next((patch for patch in self._require_loaded_patches() if patch.name == name), None)
 
     @property
+    def patch_tree(self) -> LayerTree:
+        return self.query_one("#patch-tree", LayerTree)
+
+    @property
+    def file_view(self) -> FilePreview:
+        return self.query_one("#file-view", FilePreview)
+
+    @property
+    def diff_view(self) -> DiffPreview:
+        return self.query_one("#diff-view", DiffPreview)
+
+    @property
+    def active_preview(self) -> DiffPreview | FilePreview:
+        file_view = self.file_view
+        return file_view if file_view.display else self.diff_view
+
+    @property
     def _current_patch(self) -> Patch | None:
         if self._loaded_data is None:
             return None
@@ -335,8 +351,7 @@ class StgLayersApp(App[None]):
         )
 
     def _get_selected_patch(self) -> Patch | None:
-        tree = self.query_one("#patch-tree", LayerTree)
-        node = tree.cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         return self._get_patch(item.patch_name) if item is not None and item.is_patch else None
 
@@ -461,7 +476,7 @@ class StgLayersApp(App[None]):
         finally:
             self._loading_commits.discard(oid)
 
-        tree = self.query_one("#patch-tree", LayerTree)
+        tree = self.patch_tree
         node = next(
             (
                 node
@@ -478,164 +493,30 @@ class StgLayersApp(App[None]):
                 self._show_tree_item(node.data)
 
     def _show_tree_item(self, item: TreeItem | None, *, refreshing: bool = False) -> None:
-        if item == self._shown_item and not refreshing:
+        if item == self._shown_item:
+            # Other layers of the same file may have changed.
+            if refreshing:
+                self.file_view.refresh_item()
             return
-        preview = self.query_one("#diff-view", DiffPreview)
         if item is None:
-            if not preview.display:
-                self._close_file_preview()
+            self.file_view.close()
             return
-        same_selection = (
-            self._shown_item is not None and item.selection_key == self._shown_item.selection_key
-        )
+        same_selection = self._shown_item is not None and item.matches_selection(self._shown_item)
         self._shown_item = item
-        if preview.display:
-            self.query_one("#selection-title", Static).update(item.title)
-        elif item.is_file or same_selection or (refreshing and item.file_path):
-            self._refresh_file_preview()
-        else:
-            self._close_file_preview()
-        scroll = preview.scroll_offset
-        selection = preview.selection
-        preview.load_diff(item.diff_text or "No text diff available.", header=item.commit_header)
-        if same_selection:
-            preview.selection = selection
-            preview.scroll_to(scroll.x, scroll.y, animate=False, immediate=True)
-        else:
-            preview.scroll_home(animate=False, immediate=True)
+        self.active_preview.show_item(item, same_selection=same_selection, refreshing=refreshing)
 
     def action_focus_preview(self) -> None:
-        file_preview = self.query_one("#file-view", FilePreview)
-        if file_preview.display:
-            file_preview.focus()
-        else:
-            self.query_one("#diff-view", DiffPreview).focus()
+        self.active_preview.focus()
 
     def action_toggle_file_view(self) -> None:
-        file_preview = self.query_one("#file-view", FilePreview)
-        if file_preview.display:
-            self._jump_to_patch_hunk(file_preview)
-            return
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
-        item = node.data if node is not None else None
-        if (
-            item is None
-            or item.commit_id is not None
-            or item.file_path is None
-            or self._loaded_data is None
-        ):
-            return
-        self._show_tree_item(item)
-        preview = self.query_one("#diff-view", DiffPreview)
-        source_row = preview.cursor_location[0] if preview.has_focus else 1
-        preview.display = False
-        file_preview.display = True
-        self._refresh_file_preview()
-        file_preview.focus()
-        if item.is_hunk:
-            file_preview.call_after_refresh(file_preview.jump_to_hunk, item, source_row)
-
-    def _jump_to_patch_hunk(self, file_preview: FilePreview) -> None:
-        item = self._shown_item
-        location = file_preview.hunk_at_cursor(item) if file_preview.has_focus and item else None
-        self._close_file_preview()
-        if location is None or item is None:
-            return
-        tree = self.query_one("#patch-tree", LayerTree)
-        target = next(
-            (
-                node
-                for node in walk_nodes(tree.root)
-                if node.data is not None
-                and node.data.file_path == item.file_path
-                and location.matches(node.data)
-            ),
-            None,
-        )
-        if target is None or target.data is None:
-            return
-        self._show_tree_item(target.data)
-        tree.reveal_selection(target)
-        preview = self.query_one("#diff-view", DiffPreview)
-        preview.call_after_refresh(preview.move_cursor, (location.row, 0))
-
-    def action_move_file_layer(self, newer: bool) -> None:
-        if not self.query_one("#file-view", FilePreview).display:
-            return
-        tree = self.query_one("#patch-tree", LayerTree)
-        current = tree.cursor_node
-        item = current.data if current is not None else None
-        if item is None or item.file_path is None:
-            return
-        file_nodes = [
-            node
-            for node in walk_nodes(tree.root)
-            if node.data is not None and node.data.is_file and node.data.file_path == item.file_path
-        ]
-        index = next(
-            (
-                index
-                for index, node in enumerate(file_nodes)
-                if node.data is not None and node.data.same_context_as(item)
-            ),
-            None,
-        )
-        if index is None:
-            return
-        candidates = (
-            reversed(file_nodes[:index])
-            if newer == self.newest_first
-            else iter(file_nodes[index + 1 :])
-        )
-        applied = self._applied_patch_names()
-        target = next(
-            (
-                node
-                for node in candidates
-                if node.data is not None
-                and (node.data.change_area or node.data.patch_name in applied)
-            ),
-            None,
-        )
-        if target is not None:
-            tree.reveal_selection(target)
+        self.active_preview.toggle_view()
 
     def _applied_patch_names(self) -> set[str]:
         patches = self._loaded_data[0] if self._loaded_data is not None else ()
         return {patch.name for patch in patches if patch.is_applied}
 
-    def _refresh_file_preview(self) -> None:
-        file_preview = self.query_one("#file-view", FilePreview)
-        if not file_preview.display:
-            return
-        item = self._shown_item
-        if (
-            item is None
-            or item.commit_id is not None
-            or item.file_path is None
-            or self._loaded_data is None
-        ):
-            self._close_file_preview()
-            return
-        file_preview.show_file(
-            item.file_path,
-            *self._loaded_data,
-            selected_patch=item.patch_name,
-            selected_area=item.change_area,
-        )
-        self.query_one("#selection-title", Static).update(f"File: {item.file_path}")
-
-    def _close_file_preview(self) -> None:
-        file_preview = self.query_one("#file-view", FilePreview)
-        restore_focus = file_preview.has_focus
-        file_preview.display = False
-        file_preview.update_sticky_header()
-        preview = self.query_one("#diff-view", DiffPreview)
-        preview.display = True
-        if self._shown_item is not None:
-            self.query_one("#selection-title", Static).update(self._shown_item.title)
-        if restore_focus:
-            preview.focus()
+    def _show_selection_title(self, title: str) -> None:
+        self.query_one("#selection-title", Static).update(title)
 
     def _show_status(self, message: str) -> None:
         self.query_one("#status", Static).update(message)
@@ -655,8 +536,7 @@ class StgLayersApp(App[None]):
         )
 
     def action_selection_menu(self) -> None:
-        tree = self.query_one("#patch-tree", LayerTree)
-        node = tree.cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         choices = self._selection_menu_choices(item)
         if choices and item is not None:
@@ -666,7 +546,7 @@ class StgLayersApp(App[None]):
         if item is None:
             return ()
         from_preview = isinstance(self.focused, DiffPreview)
-        if self.query_one("#file-view", FilePreview).display:
+        if self.file_view.display:
             return (("f", "Patch Preview", "toggle_file_view"),)
         if item.commit_id is not None:
             return (("u", "Uncommit", "patch_operation('uncommit')"),) if item.is_commit else ()
@@ -735,7 +615,7 @@ class StgLayersApp(App[None]):
         if item is None:
             return False
         try:
-            self.query_one("#diff-view", DiffPreview).selected_lines(item)
+            self.diff_view.selected_lines(item)
         except RepositoryError:
             return False
         return True
@@ -802,15 +682,15 @@ class StgLayersApp(App[None]):
         return super().check_action(action, parameters)
 
     def _can_stage_tree_selection(self, *, from_preview: bool) -> bool:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         return bool(item and item.change_area and (not from_preview or item.is_file_or_hunk))
 
     def _check_view_or_move_action(self, action: str, parameters: tuple[object, ...]) -> bool:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         if action == "toggle_file_view":
-            return self.query_one("#file-view", FilePreview).display or bool(
+            return self.file_view.display or bool(
                 item and item.commit_id is None and item.is_file_or_hunk
             )
         from_preview = bool(parameters and parameters[0])
@@ -826,8 +706,7 @@ class StgLayersApp(App[None]):
 
     def _check_tree_patch_action(self, action: str, parameters: tuple[object, ...]) -> bool:
         operation = parameters[0] if action == "patch_operation" else action
-        tree = self.query_one("#patch-tree", LayerTree)
-        node = tree.cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         if operation == "uncommit":
             return bool(
@@ -877,7 +756,7 @@ class StgLayersApp(App[None]):
         async def on_error(error: RepositoryError) -> None:
             if not only_if_changed:
                 self._loaded_data = None
-                self._refresh_file_preview()
+                self.file_view.refresh_item()
                 await self._show_error(error)
 
         async with self._report_repository_errors(on_error=on_error):
@@ -919,7 +798,7 @@ class StgLayersApp(App[None]):
             }
             self._loaded_identity = identity
             self.sub_title = self.repository.remote_url or ""
-            tree = self.query_one("#patch-tree", LayerTree)
+            tree = self.patch_tree
             tree.root.set_label(self._repository_label())
             previous = tree.cursor_node.data if tree.cursor_node else None
             tree.populate(
@@ -937,28 +816,21 @@ class StgLayersApp(App[None]):
             if only_if_changed:
                 self._restore_after_refresh(tree, previous)
             else:
-                self._refresh_file_preview()
+                self.file_view.refresh_item()
             count = len(patches)
             order = "newest first" if self.newest_first else "oldest first"
             self._show_status(f"Loaded {count} patch{'es' if count != 1 else ''} ({order}).")
 
     def _restore_after_refresh(self, tree: LayerTree, previous: TreeItem | None) -> None:
         nodes = walk_nodes(tree.root)
-        file_view = self.query_one(FilePreview)
-        diff = self.query_one(DiffPreview)
-        preview = file_view if file_view.display else diff
+        preview = self.active_preview
         selection, scroll, text = preview.selection, preview.scroll_offset, preview.text
-        source_row = diff.cursor_location[0]
-        if file_view.display and previous and previous.is_hunk:
-            location = file_view.hunk_at_cursor(previous)
-            if location and location.matches(previous):
-                source_row = location.row
-        node, row = locate(nodes, previous, source_row)
+        node, row = locate(nodes, previous, preview.source_row(previous))
         if node is None and previous is not None and nodes:
             node = nodes[0]
         if node is not None:
             item = node.data
-            self._show_tree_item(item, refreshing=file_view.display)
+            self._show_tree_item(item, refreshing=True)
             if (
                 item
                 and previous
@@ -967,26 +839,12 @@ class StgLayersApp(App[None]):
                     or (item.file_path and item.file_path == previous.file_path)
                 )
             ):
-                restored = remap_selection(selection, text, preview.text)
-                if (
-                    preview is diff
-                    and item.is_hunk
-                    and row >= 0
-                    and selection.start[0] == selection.end[0]
-                ):
-                    restored = Selection.cursor((row, 0))
-                preview.selection = restored
-                preview.scroll_to(
-                    scroll.x,
-                    scroll.y + restored.end[0] - selection.end[0],
-                    animate=False,
-                    immediate=True,
-                )
+                preview.restore_selection(selection, scroll, text, item, row)
         if not self._search.refresh(nodes) and node is not None:
             tree.call_after_refresh(tree.reveal_selection, node)
 
     async def _show_error(self, _error: RepositoryError) -> None:
-        tree = self.query_one("#patch-tree", Tree)
+        tree = self.patch_tree
         tree.root.remove_children()
         tree.root.add("Unable to load StGit stack", allow_expand=False)
 
@@ -1132,7 +990,7 @@ class StgLayersApp(App[None]):
             settings.newest_first != previous.newest_first
             or settings.omitted_patch_statuses != previous.omitted_patch_statuses
         ):
-            self.query_one("#patch-tree", LayerTree).populate(
+            self.patch_tree.populate(
                 *self._loaded_data,
                 newest_first=self.newest_first,
                 omitted_patch_statuses=settings.omitted_patch_statuses,
@@ -1205,7 +1063,7 @@ class StgLayersApp(App[None]):
         self.run_worker(self._load_stack(), exclusive=True)
 
     async def action_delete_selected(self) -> None:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         if node is None or item is None or not item.is_unstaged:
             await self.action_patch_operation("delete")
@@ -1308,7 +1166,7 @@ class StgLayersApp(App[None]):
         await self.action_apply_selected_change(allow_groups=False)
 
     async def action_apply_selected_change(self, *, allow_groups: bool = True) -> None:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         item = node.data if node is not None else None
         if node is None or item is None:
             return
@@ -1324,7 +1182,7 @@ class StgLayersApp(App[None]):
         advance_selection: bool = False,
         lines_only: bool = False,
     ) -> None:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         if node is None:
             return
         item = self._shown_item if lines_only else node.data
@@ -1333,11 +1191,7 @@ class StgLayersApp(App[None]):
         if lines_only and not (item.is_working_change or item.is_patch or item.is_patch_change):
             return
         async with self._handle_repository_conflict_error(), self._handle_move_status():
-            line_selection = (
-                self.query_one("#diff-view", DiffPreview).selected_lines(item)
-                if lines_only
-                else None
-            )
+            line_selection = self.diff_view.selected_lines(item) if lines_only else None
             if not await self._ensure_repository_ready():
                 return
             selection = await self._dispatch_move(
@@ -1554,16 +1408,14 @@ class StgLayersApp(App[None]):
         return item.as_selection(change_area="staged")
 
     async def action_choose_move_target(self, preview: bool = False) -> None:
-        node = self.query_one("#patch-tree", LayerTree).cursor_node
+        node = self.patch_tree.cursor_node
         item = self._shown_item if preview else node.data if node else None
         if item is None or node is None:
             return
         if not (item.change_area or item.patch_name):
             return
         async with self._handle_repository_conflict_error(), self._handle_move_status():
-            lines = (
-                self.query_one("#diff-view", DiffPreview).selected_lines(item) if preview else None
-            )
+            lines = self.diff_view.selected_lines(item) if preview else None
             paths = (lines.path,) if lines else self._target_move_paths(item, node)
             selection = ChangeSelection(
                 MoveTarget(change_area=item.change_area, patch_name=item.patch_name),
@@ -1651,7 +1503,7 @@ class StgLayersApp(App[None]):
         if item is None or not (item.is_working_change or item.is_patch or item.is_patch_change):
             return
         async with self._handle_repository_conflict_error():
-            selection = self.query_one("#diff-view", DiffPreview).selected_lines(item)
+            selection = self.diff_view.selected_lines(item)
             if await self._ensure_repository_ready():
                 await self._confirm_discard_selected_lines(item, selection)
 
