@@ -19,6 +19,7 @@ from stg_layers.commands import CommandRunner
 from stg_layers.dialogs import (
     ConflictDialog,
     DeletePatchDialog,
+    DiffStatDialog,
     DiscardChangesDialog,
     MoveTargetDialog,
     PatchMessageDialog,
@@ -3506,6 +3507,102 @@ def test_diff_preview_resets_scroll_when_changing_items() -> None:
     asyncio.run(run_app())
 
 
+def test_diff_stat_for_collapsed_change_groups() -> None:
+    async def run_app() -> None:
+        repo = MutableFixtureRepository()
+        repo.staged = [repo._file_change(path, "old", "new") for path in ("a.py", "src/b.py")]
+        repo.unstaged = [repo._file_change("c.py", "old", "new")]
+        app = StgLayersApp(repo)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            tree.focus()
+            for group in tree.root.children[:2]:
+                assert group.data and group.data.is_change_group
+                group.collapse()
+                tree.move_cursor(group)
+                await pilot.press("space", "s")
+                assert isinstance(app.screen, DiffStatDialog)
+                expected = repo.staged if group.data.is_staged else repo.unstaged
+                assert app.screen.files == tuple(expected)
+                await pilot.press("escape")
+                assert tree.cursor_node is group and not group.is_expanded
+
+    asyncio.run(run_app())
+
+
+def test_selection_menu_diff_stat_scopes_and_focus() -> None:
+    async def run_app() -> None:
+        repository = MutableFixtureRepository()
+        file = repository._file_change("src/a.py", "old", "new")
+        second = replace(file.hunks[0], diff_text="@@ -10 +10,2 @@\n-old\n+one\n+two\n")
+        repository.patch_files = [
+            repository._file_with_hunks(file.path, (*file.hunks, second)),
+            repository._file_change("src/nested/b.py", "old", "new"),
+            repository._file_change("other.py", "old", "new"),
+        ]
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            patch = tree.root.children[2].children[0]
+            directory = patch.children[1]
+            selected = directory.children[0]
+            for node, count, added, removed in (
+                (patch, 3, 5, 4),
+                (directory, 2, 4, 3),
+                (selected, 1, 3, 2),
+                (selected.children[1], 1, 2, 1),
+            ):
+                tree.focus()
+                tree.reveal_selection(node)
+                await pilot.pause()
+                await pilot.press("space", "s")
+                assert isinstance(app.screen, DiffStatDialog)
+                summary = app.screen.query_one("#diff-stat Static", Static).render()
+                assert f"{count} file" in str(summary)
+                assert f"{added} insertion" in str(summary)
+                assert f"{removed} deletion" in str(summary)
+                assert "src/a.py" in str(summary)
+                assert ("other.py" in str(summary)) == (node is patch)
+                await pilot.press("escape")
+                assert tree.has_focus and tree.cursor_node is node
+            app.diff_view.focus()
+            await pilot.press("space", "s")
+            assert isinstance(app.screen, DiffStatDialog)
+            await pilot.press("escape")
+            assert app.diff_view.has_focus
+            await pilot.press("f", "space", "s")
+            assert isinstance(app.screen, DiffStatDialog)
+            await pilot.press("enter")
+            assert app.file_view.has_focus
+            assert repository.actions == []
+
+    asyncio.run(run_app())
+
+
+def test_diff_stat_scrolls_and_handles_empty_patches() -> None:
+    async def run_app() -> None:
+        repo = MutableFixtureRepository()
+        app = StgLayersApp(repo)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause()
+            files = tuple(repo._file_change("long" * 25 + str(i), "a", "b") for i in range(80))
+            app.push_screen(DiffStatDialog("long", files))
+            await pilot.pause()
+            stat = app.screen.query_one("#diff-stat", VerticalScroll)
+            assert stat.max_scroll_y > 0 and stat.max_scroll_x > 0
+            await pilot.press("down")
+            await pilot.pause()
+            assert stat.scroll_y > 0
+            await pilot.press("escape")
+            app.push_screen(DiffStatDialog("empty", ()))
+            await pilot.pause()
+            assert "No changes." in str(app.screen.query_one("#diff-stat Static", Static).render())
+
+    asyncio.run(run_app())
+
+
 def test_selection_menu_uses_tree_and_preview_context() -> None:
     async def run_app() -> None:
         app = StgLayersApp(FixtureRepository())
@@ -3528,9 +3625,10 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
                 "H",
                 "c",
                 "d",
+                "s",
             }
             enabled = {command.key for command in menu.commands if command.enabled}
-            assert enabled == {"m", "P", "e", "h", "c", "d"}
+            assert enabled == {"m", "P", "e", "h", "c", "d", "s"}
             await pilot.press("p")
             assert app.screen is menu
             await pilot.press("e")
@@ -3544,14 +3642,14 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
             await pilot.press("space")
             menu = app.screen
             assert isinstance(menu, CommandMenu)
-            assert [command.key for command in menu.commands] == ["m", "a", "f"]
+            assert [command.key for command in menu.commands] == ["m", "a", "f", "s"]
             await pilot.press("f")
             file_preview = app.query_one(FilePreview)
             assert app.focused is file_preview
             await pilot.press("space")
             menu = app.screen
             assert isinstance(menu, CommandMenu)
-            assert [command.label for command in menu.commands] == ["Patch Preview"]
+            assert [command.label for command in menu.commands] == ["Patch Preview", "Diff stat…"]
             await pilot.press("f")
             preview = app.query_one("#diff-view", DiffTextArea)
             assert app.focused is preview
@@ -4077,6 +4175,43 @@ def test_search_starts_after_the_origin(pane: str) -> None:
     asyncio.run(run_app())
 
 
+def test_commit_diff_stat_waits_for_pending_details() -> None:
+    class SlowHistoryRepository(FixtureRepository):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = threading.Event()
+            self.loads = 0
+
+        def load_history(self) -> tuple[Commit, ...]:
+            return (Commit("a" * 40, "Pending commit"),)
+
+        def load_commit_details(self, oid: str) -> CommitDetails:
+            self.loads += 1
+            assert self.release.wait(timeout=5)
+            return CommitDetails(oid, (self._file_change("pending.py", "old", "new"),))
+
+    async def run_app() -> None:
+        repository = SlowHistoryRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            tree.reveal_selection(tree.root.children[-1].children[0])
+            await pilot.pause()
+            assert repository.loads == 1
+            action = asyncio.create_task(app.action_show_diff_stat())
+            await asyncio.sleep(0)
+            assert not action.done()
+            repository.release.set()
+            await action
+            await pilot.pause()
+            assert isinstance(app.screen, DiffStatDialog)
+            assert [file.path for file in app.screen.files] == ["pending.py"]
+            assert repository.loads == 1
+
+    asyncio.run(run_app())
+
+
 def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() -> None:
     class HistoryRepository(FixtureRepository):
         def __init__(self) -> None:
@@ -4122,7 +4257,10 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             assert "shift+c" not in app.screen.active_bindings
             await pilot.press("space")
             assert isinstance(app.screen, CommandMenu)
-            assert [command.label for command in app.screen.commands] == ["Uncommit"]
+            assert [command.label for command in app.screen.commands] == ["Uncommit", "Diff stat…"]
+            await pilot.press("s")
+            assert isinstance(app.screen, DiffStatDialog)
+            assert [file.path for file in app.screen.files] == ["src/history-only.txt"]
             await pilot.press("escape")
             assert preview.text.startswith(f"commit {'a' * 40}\nAuthor: Test")
             assert "Commit subject\n\nCommit body\n\ndiff --git" in preview.text
@@ -4161,6 +4299,12 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             assert "shift+c" not in app.screen.active_bindings
             await pilot.press("shift+c")
             assert repository.patch_operations == []
+            await pilot.press("space", "s")
+            assert isinstance(app.screen, DiffStatDialog)
+            assert [file.path for file in app.screen.files] == ["src/history-only.txt"]
+            await pilot.press("escape")
+            assert history.children[0].is_collapsed
+            assert repository.loaded_commits == ["a" * 40, "b" * 40]
             tree.reveal_selection(history.children[1])
             await pilot.pause()
             assert "shift+c" not in app.screen.active_bindings

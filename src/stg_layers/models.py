@@ -133,6 +133,7 @@ class TreeItem:
     name_span: tuple[int, int] | None = None
     commit_id: str | None = None
     commit_header: str = ""
+    file_change: FileChange | None = field(default=None, compare=False, repr=False)
 
     @property
     def is_commit(self) -> bool:
@@ -260,6 +261,7 @@ class TreeItem:
             change_area=change_area,
             name_span=None,
             commit_header="",
+            file_change=None,
         )
 
     def as_group_selection(self) -> Self:
@@ -352,6 +354,7 @@ class TreeItem:
         return cls(
             title=f"{section} / {path}",
             diff_text=file.diff_text,
+            file_change=file,
             patch_name=patch_name,
             file_path=file.path,
             change_area=change_area,

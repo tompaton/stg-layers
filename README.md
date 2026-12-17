@@ -92,6 +92,10 @@ line operations labeled with their destination. **Space → d** opens the
 applicable Delete or Discard confirmation. In File View, **Space → f**
 returns to Patch Preview.
 
+**Space → s** opens a scrollable diff stat for the selected Staged or Unstaged
+group, patch, History commit, directory, file or hunk. In File View it covers
+the selected layer. Press **Enter** or **Esc** to close it.
+
 Patch operations use the Selection menu. Shortcuts that open a dialog and
 direct controls such as **Ctrl+Up / Ctrl+Down**, **Enter**, and **Delete**
 remain available. The footer displays the menu prefixes, Search, and the

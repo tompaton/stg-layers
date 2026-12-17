@@ -1,10 +1,11 @@
 """Traversal and selection queries over existing layer tree nodes."""
 
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 
 from textual.widgets._tree import TreeNode
 
-from stg_layers.models import TreeItem
+from stg_layers.models import FileChange, TreeItem
 
 
 def _next_sibling_file(
@@ -148,4 +149,22 @@ def _find_file_node(
             if node.data is not None and node.data.is_file and node.data.same_file_as(selection)
         ),
         None,
+    )
+
+
+def selected_changes(node: TreeNode[TreeItem]) -> tuple[FileChange, ...]:
+    """Return the selected changes once per file, including collapsed descendants."""
+    item = node.data
+    if item is None:
+        return ()
+    if item.file_change is not None:
+        file = item.file_change
+        if item.is_hunk:
+            hunks = tuple(h for h in file.hunks if h.index == item.hunk_index)
+            file = replace(file, hunks=hunks, diff_text=item.diff_text)
+        return (file,)
+    return tuple(
+        child.data.file_change
+        for child in iter_nodes(node)
+        if child.data and child.data.is_file and child.data.file_change is not None
     )

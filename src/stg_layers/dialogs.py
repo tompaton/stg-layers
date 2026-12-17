@@ -11,7 +11,7 @@ from textual.widgets import Button, Checkbox, OptionList, RadioButton, RadioSet,
 
 from stg_layers.change_moves import MoveTarget
 from stg_layers.errors import RepositoryError
-from stg_layers.models import FileConflict, Patch, PatchStatus, TreeItem
+from stg_layers.models import FileChange, FileConflict, FileStatus, Patch, PatchStatus, TreeItem
 from stg_layers.settings import ViewSettings
 
 
@@ -191,6 +191,79 @@ class PatchMessageDialog(ModalScreen[str | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class DiffStatDialog(ModalScreen[None]):
+    BINDINGS = [Binding("escape,enter", "close", "Close", show=False)]
+    DEFAULT_CSS = """
+    DiffStatDialog { align: center middle; }
+    #diff-stat-dialog {
+        width: 90;
+        max-width: 95%;
+        height: auto;
+        max-height: 90%;
+        border: round $primary;
+        background: $surface;
+        padding: 1 2;
+    }
+    #diff-stat { height: auto; max-height: 50vh; margin: 1 0; }
+    #diff-stat Static { width: auto; min-width: 100%; }
+    #diff-stat-help { text-align: right; color: $text-muted; }
+    """
+
+    def __init__(self, title: str, files: tuple[FileChange, ...]) -> None:
+        super().__init__()
+        self.selection_title = title
+        self.files = files
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="diff-stat-dialog"):
+            yield Static(Text(f"Diff stat · {self.selection_title}", style="bold"))
+            with VerticalScroll(id="diff-stat"):
+                yield Static(self._summary())
+            yield Static("Enter / Esc  Close", id="diff-stat-help")
+
+    def _summary(self) -> Text:
+        if not self.files:
+            return Text("No changes.")
+        rows = [
+            (
+                f"{file.source_path} → {file.target_path}"
+                if file.status == FileStatus.RENAMED
+                else file.path,
+                file.insertions,
+                file.deletions,
+                file.status,
+            )
+            for file in self.files
+        ]
+        width = max(len(path) for path, *_ in rows)
+        largest = max(added + removed for _, added, removed, _ in rows)
+        tally_width = len(str(largest)) + 1  # Include the sign.
+        scale = max(1, (largest + 29) // 30)
+        result = Text(no_wrap=True)
+        for path, added, removed, status in rows:
+            result.append(f"{path:<{width}} | ")
+            if status == FileStatus.BINARY:
+                result.append("Bin")
+            else:
+                result.append(f"+{added}".rjust(tally_width) + " ", style="#98c379")
+                result.append(f"-{removed}".rjust(tally_width) + " ", style="#e06c75")
+                result.append("+" * ((added + scale - 1) // scale), style="#98c379")
+                result.append("-" * ((removed + scale - 1) // scale), style="#e06c75")
+            result.append("\n")
+        additions = sum(row[1] for row in rows)
+        deletions = sum(row[2] for row in rows)
+        result.append(
+            f"{len(rows)} file{'s' if len(rows) != 1 else ''} changed, "
+            f"{additions} insertion{'s' if additions != 1 else ''}(+), "
+            f"{deletions} deletion{'s' if deletions != 1 else ''}(-)",
+            style="bold",
+        )
+        return result
+
+    def action_close(self) -> None:
+        self.dismiss()
 
 
 class DeletePatchDialog(ModalScreen[bool]):

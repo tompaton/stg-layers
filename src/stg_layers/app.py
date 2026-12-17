@@ -13,12 +13,14 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Static, Tree
 from textual.widgets._tree import TreeNode
+from textual.worker import Worker
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
 from stg_layers.command_menu import CommandMenu, MenuCommand
 from stg_layers.dialogs import (
     ConflictDialog,
     DeletePatchDialog,
+    DiffStatDialog,
     DiscardChangesDialog,
     MoveTargetDialog,
     PatchMessageDialog,
@@ -50,7 +52,7 @@ from stg_layers.settings import (
 )
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
-from stg_layers.tree_walker import next_change_selection, walk_nodes
+from stg_layers.tree_walker import next_change_selection, selected_changes, walk_nodes
 
 
 class MoveNotPerformed(Exception):
@@ -280,7 +282,7 @@ class StgLayersApp(App[None]):
         self._search = Search(self)
         self._history: tuple[Commit, ...] = ()
         self._commit_details: dict[str, CommitDetails] = {}
-        self._loading_commits: set[str] = set()
+        self._loading_commits: dict[str, Worker[None]] = {}
         self._loaded_identity: tuple[str | None, str | None] | None = None
         self._loaded_data: (
             tuple[
@@ -458,14 +460,18 @@ class StgLayersApp(App[None]):
     def _history_entries(self) -> tuple[tuple[Commit, CommitDetails | None], ...]:
         return tuple((commit, self._commit_details.get(commit.oid)) for commit in self._history)
 
-    def _request_commit_details(self, item: TreeItem | None) -> None:
+    def _request_commit_details(self, item: TreeItem | None) -> Worker[None] | None:
         if item is None or not item.is_commit:
-            return
+            return None
         oid = item.commit_id
         assert oid is not None
-        if oid not in self._commit_details and oid not in self._loading_commits:
-            self._loading_commits.add(oid)
-            self.run_worker(self._load_commit_details(oid), group="commit-details")
+        if oid in self._commit_details:
+            return None
+        if oid not in self._loading_commits:
+            self._loading_commits[oid] = self.run_worker(
+                self._load_commit_details(oid), group="commit-details"
+            )
+        return self._loading_commits[oid]
 
     async def _load_commit_details(self, oid: str) -> None:
         try:
@@ -474,7 +480,7 @@ class StgLayersApp(App[None]):
             self._show_status(f"Could not load commit {oid[:12]}: {error}")
             return
         finally:
-            self._loading_commits.discard(oid)
+            self._loading_commits.pop(oid, None)
 
         tree = self.patch_tree
         node = next(
@@ -542,9 +548,28 @@ class StgLayersApp(App[None]):
         if choices and item is not None:
             self._open_command_menu(f"Selection · {item.title}", choices)
 
+    async def action_show_diff_stat(self) -> None:
+        node = self.patch_tree.cursor_node
+        if node is None or node.data is None:
+            return
+        item = node.data
+        if item.is_commit:
+            worker = self._request_commit_details(item)
+            if worker is not None:
+                await worker.wait()
+            if item.commit_id not in self._commit_details:
+                return
+        self.push_screen(DiffStatDialog(item.title, selected_changes(node)))
+
     def _selection_menu_choices(self, item: TreeItem | None) -> tuple[tuple[str, str, str], ...]:
         if item is None:
             return ()
+        choices = self._selection_actions(item)
+        if item.is_commit or item.is_patch or item.is_file_group or item.is_file_or_hunk:
+            choices += (("s", "Diff stat…", "show_diff_stat"),)
+        return choices
+
+    def _selection_actions(self, item: TreeItem) -> tuple[tuple[str, str, str], ...]:
         from_preview = isinstance(self.focused, DiffPreview)
         if self.file_view.display:
             return (("f", "Patch Preview", "toggle_file_view"),)
