@@ -12,7 +12,6 @@ from textual.binding import ActiveBinding, Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Input, Static, Tree
-from textual.widgets._tree import TreeNode
 from textual.worker import Worker
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
@@ -39,9 +38,15 @@ from stg_layers.models import (
     PatchStatus,
     TreeItem,
 )
+from stg_layers.mover import (
+    MoveController,
+    MoveNotPerformed,
+    MoveRepository,
+    MoveResult,
+    MoveSource,
+)
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.refresh import locate
-from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 from stg_layers.search import Search
 from stg_layers.settings import (
     TreeExpansion,
@@ -52,21 +57,10 @@ from stg_layers.settings import (
 )
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
-from stg_layers.tree_walker import next_change_selection, selected_changes, walk_nodes
+from stg_layers.tree_walker import capture_move_source, selected_changes, walk_nodes
 
 
-class MoveNotPerformed(Exception):
-    """Stop a move and display its status without reloading the tree."""
-
-
-class PatchChangeMoveError(Exception):
-    def __init__(self, result: PatchChangeMoveResult, patch_name: str) -> None:
-        self.result = result
-        self.patch_name = patch_name
-        super().__init__(result)
-
-
-class StackReader(Protocol):
+class StackReader(MoveRepository, Protocol):
     root: Path
     branch: str | None
     remote_url: str | None
@@ -85,30 +79,6 @@ class StackReader(Protocol):
 
     def load_unstaged_changes(self) -> tuple[FileChange, ...]: ...
 
-    def stage_files(self, paths: tuple[str, ...]) -> None: ...
-
-    def unstage_files(self, paths: tuple[str, ...]) -> None: ...
-
-    def refresh_staged_files_to_current_patch(self, paths: tuple[str, ...]) -> None: ...
-
-    def spill_current_patch_files(self, paths: tuple[str, ...]) -> None: ...
-
-    def move_patch_lines(
-        self, patch_name: str, selection: HunkLineSelection, *, toward_newer: bool
-    ) -> tuple[PatchChangeMoveResult, str | None]: ...
-
-    def move_patch_changes(
-        self, patch_name: str, paths: tuple[str, ...], *, toward_newer: bool
-    ) -> tuple[PatchChangeMoveResult, str | None]: ...
-
-    def refresh_staged_hunk_to_current_patch(self, path: str, hunk_diff: str) -> None: ...
-
-    def refresh_staged_lines_to_current_patch(self, selection: HunkLineSelection) -> None: ...
-
-    def move_current_patch_lines_to_staged(self, selection: HunkLineSelection) -> None: ...
-
-    def spill_current_patch_hunk(self, path: str, hunk_diff: str) -> None: ...
-
     def patch_diffstat(self, patch_name: str) -> str: ...
 
     def unstaged_diffstat(self, paths: tuple[str, ...], *, hunk_diff: str | None = None) -> str: ...
@@ -117,19 +87,7 @@ class StackReader(Protocol):
         self, selection: HunkLineSelection, *, staged: bool = False, patch_name: str | None = None
     ) -> str: ...
 
-    def discard_files(self, paths: tuple[str, ...]) -> None: ...
-
-    def discard_hunk(self, path: str, hunk_diff: str) -> None: ...
-
-    def move_selected_lines(self, selection: HunkLineSelection, *, stage: bool) -> None: ...
-
-    def discard_selected_lines(
-        self, selection: HunkLineSelection, *, staged: bool = False, patch_name: str | None = None
-    ) -> None: ...
-
-    def stage_hunk(self, path: str, hunk_index: int) -> None: ...
-
-    def unstage_hunk(self, path: str, hunk_index: int) -> None: ...
+    def squash_message_template(self, source: str, target: str) -> str: ...
 
     def new_patch_template(self) -> str: ...
 
@@ -138,28 +96,6 @@ class StackReader(Protocol):
     def edit_patch_template(self, patch_name: str) -> str: ...
 
     def edit_patch(self, patch_name: str, message: str) -> None: ...
-
-    def move_to_target(
-        self, selection: ChangeSelection, target: MoveTarget, *, message: str | None = None
-    ) -> None: ...
-
-    def squash_message_template(self, source: str, target: str) -> str: ...
-
-    def move_patch_one_step(
-        self,
-        patch_name: str,
-        *,
-        toward_newer: bool,
-    ) -> PatchMoveResult: ...
-
-    def move_patch_change(
-        self,
-        patch_name: str,
-        path: str,
-        *,
-        toward_newer: bool,
-        hunk_diff: str | None = None,
-    ) -> tuple[PatchChangeMoveResult, str | None]: ...
 
     def patch_operation(self, operation: str, patch_name: str | None = None) -> None: ...
 
@@ -303,11 +239,13 @@ class StgLayersApp(App[None]):
             raise RepositoryError("The patch stack has not been loaded.")
         return self._loaded_data[0]
 
+    @property
+    def _mover(self) -> MoveController:
+        patches = self._loaded_data[0] if self._loaded_data is not None else ()
+        return MoveController(self.repository, patches)
+
     def _get_patch(self, name: str | None) -> Patch | None:
-        """Find a patch in the current snapshot, or return None if unavailable."""
-        if name is None or self._loaded_data is None:
-            return None
-        return next((patch for patch in self._require_loaded_patches() if patch.name == name), None)
+        return self._mover.get_patch(name)
 
     @property
     def patch_tree(self) -> LayerTree:
@@ -328,29 +266,12 @@ class StgLayersApp(App[None]):
 
     @property
     def _current_patch(self) -> Patch | None:
-        if self._loaded_data is None:
-            return None
-        return next(
-            (
-                patch
-                for patch in self._require_loaded_patches()
-                if patch.status == PatchStatus.CURRENT
-            ),
-            None,
-        )
+        return self._mover.current_patch
 
     def _is_current(self, item: TreeItem) -> bool:
         """Return True if the given item is part of the current patch."""
         current = self._current_patch
         return current is not None and item.patch_name == current.name
-
-    @staticmethod
-    def _selected_paths(node: TreeNode[TreeItem]) -> tuple[str, ...]:
-        return tuple(
-            child.data.require_file_path()
-            for child in walk_nodes(node)
-            if child.data is not None and child.data.is_file
-        )
 
     def _get_selected_patch(self) -> Patch | None:
         node = self.patch_tree.cursor_node
@@ -650,35 +571,18 @@ class StgLayersApp(App[None]):
         if item is None or not self._has_selected_diff_lines():
             return ()
         if item.is_unstaged:
-            older, newer = "Stage lines", "Discard unstaged lines…"
-        elif item.is_staged:
+            return (MenuCommand("s", "Stage lines", "stage_selected_lines"),)
+        if item.is_staged:
             older, newer = "Move lines into current patch", "Unstage lines"
         else:
             older, newer = "Move lines to older patch", "Move lines to newer patch"
             if self._is_current(item):
                 newer = "Move lines into staged changes"
-        can_move_older, can_move_newer = self._line_transfer_directions(item)
+        can_move_older, can_move_newer = self._mover.line_transfer_directions(item)
         return (
             MenuCommand("s", older, "stage_selected_lines", can_move_older),
             MenuCommand("d", newer, "remove_selected_lines", can_move_newer),
         )
-
-    def _line_transfer_directions(self, item: TreeItem) -> tuple[bool, bool]:
-        if not (item.is_patch or item.is_file_or_hunk):
-            return False, False
-        if item.is_unstaged:
-            return True, True
-        if item.is_staged:
-            return self._current_patch is not None, True
-        patches = self._loaded_data[0] if self._loaded_data is not None else ()
-        for index, patch in enumerate(patches):
-            if patch.name == item.patch_name and patch.is_applied:
-                return (
-                    index > 0 and patches[index - 1].is_applied,
-                    patch.status == PatchStatus.CURRENT
-                    or (index + 1 < len(patches) and patches[index + 1].is_applied),
-                )
-        return False, False
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action in {"patch_operation", "edit_selected_patch", "delete_selected"}:
@@ -689,7 +593,9 @@ class StgLayersApp(App[None]):
             return self._can_stage_tree_selection(from_preview=action == "apply_preview_change")
         if action == "preview_line_shortcut":
             item = self._shown_item
-            return item is not None and self._line_transfer_directions(item)[bool(parameters[0])]
+            return (
+                item is not None and self._mover.line_transfer_directions(item)[bool(parameters[0])]
+            )
         if action == "start_search":
             return (
                 isinstance(self.focused, (LayerTree, DiffTextArea))
@@ -777,6 +683,7 @@ class StgLayersApp(App[None]):
         expansion_fallback_path: str | None = None,
         *,
         only_if_changed: bool = False,
+        success_status: str | None = None,
     ) -> None:
         async def on_error(error: RepositoryError) -> None:
             if not only_if_changed:
@@ -791,7 +698,7 @@ class StgLayersApp(App[None]):
                 await self._show_conflict_dialog(conflicting_files)
                 return
             self._conflict_locked = False
-            if not only_if_changed:
+            if not only_if_changed and success_status is None:
                 self._show_status("Loading patch stack and working changes...")
             patches, staged, unstaged, history, _ = await asyncio.gather(
                 asyncio.to_thread(self.repository.load_stack),
@@ -844,7 +751,9 @@ class StgLayersApp(App[None]):
                 self.file_view.refresh_item()
             count = len(patches)
             order = "newest first" if self.newest_first else "oldest first"
-            self._show_status(f"Loaded {count} patch{'es' if count != 1 else ''} ({order}).")
+            self._show_status(
+                success_status or f"Loaded {count} patch{'es' if count != 1 else ''} ({order})."
+            )
 
     def _restore_after_refresh(self, tree: LayerTree, previous: TreeItem | None) -> None:
         nodes = walk_nodes(tree.root)
@@ -1095,37 +1004,27 @@ class StgLayersApp(App[None]):
             return
         if not await self._ensure_repository_ready():
             return
-        async with self._handle_repository_conflict_error(), self._handle_move_status():
-            paths = self._move_paths(item, node)
-            selection = item.as_group_selection()
-            if item.is_file_or_hunk:
-                selection = next_change_selection(node, item) or selection
+        async with self._handle_move_errors():
+            source = capture_move_source(node, item, advance=True)
 
             def confirmed(result: bool | None) -> None:
                 if result:
-                    self.run_worker(self._discard_changes(item, paths, selection), exclusive=True)
+                    self.run_worker(self._discard_changes(source), exclusive=True)
 
             diffstat = await asyncio.to_thread(
                 self.repository.unstaged_diffstat,
-                paths,
+                source.paths,
                 hunk_diff=item.diff_text if item.is_hunk else None,
             )
             self.push_screen(DiscardChangesDialog(item.title, diffstat=diffstat), confirmed)
 
-    async def _discard_changes(
-        self, item: TreeItem, paths: tuple[str, ...], selection: TreeItem
-    ) -> None:
+    async def _discard_changes(self, source: MoveSource) -> None:
         if not await self._ensure_repository_ready():
             return
         async with self._handle_repository_conflict_error():
-            self._show_status(f"Discarding unstaged changes in {item.title}...")
-            if item.is_hunk:
-                await asyncio.to_thread(
-                    self.repository.discard_hunk, item.require_file_path(), item.diff_text
-                )
-            else:
-                await asyncio.to_thread(self.repository.discard_files, paths)
-            await self._load_stack(preferred_selection=selection)
+            self._show_status(f"Discarding {source.description}...")
+            result = await self._mover.discard(source)
+            await self._reload_after_move(result)
 
     async def action_patch_operation(self, operation: str) -> None:
         if not await self._ensure_repository_ready():
@@ -1215,222 +1114,32 @@ class StgLayersApp(App[None]):
             return
         if lines_only and not (item.is_working_change or item.is_patch or item.is_patch_change):
             return
-        async with self._handle_repository_conflict_error(), self._handle_move_status():
+        async with self._handle_move_errors():
             line_selection = self.diff_view.selected_lines(item) if lines_only else None
             if not await self._ensure_repository_ready():
                 return
-            selection = await self._dispatch_move(
-                item, node, toward_newer=toward_newer, line_selection=line_selection
+            source = capture_move_source(
+                node, item, lines=line_selection, advance=advance_selection
             )
-            if advance_selection:
-                if item.is_file_group:
-                    selection = item.as_group_selection()
-                else:
-                    selection = next_change_selection(node, item) or selection
-            path = item.file_path
-            await self._load_stack(
-                preferred_selection=selection,
-                expansion_fallback_path=path if selection.file_path == path else None,
-            )
+            direction = "up" if toward_newer == self.newest_first else "down"
+            self._show_status(f"Moving {source.description} {direction}...")
+            result = await self._mover.move(source, toward_newer=toward_newer)
+            await self._reload_after_move(result)
+
+    async def _reload_after_move(self, result: MoveResult) -> None:
+        await self._load_stack(
+            preferred_selection=result.selection,
+            expansion_fallback_path=result.expansion_fallback_path,
+            success_status=result.summary,
+        )
 
     @asynccontextmanager
-    async def _handle_move_status(self) -> AsyncGenerator[None]:
+    async def _handle_move_errors(self) -> AsyncGenerator[None]:
         try:
-            yield
+            async with self._handle_repository_conflict_error():
+                yield
         except MoveNotPerformed as error:
-            if str(error):
-                self._show_status(str(error))
-        except PatchChangeMoveError as error:
-            if error.result == PatchChangeMoveResult.STACK_EDGE:
-                message = f"Patch {error.patch_name} is at the edge of the stack."
-            elif error.result == PatchChangeMoveResult.APPLICATION_BOUNDARY:
-                message = "Changes can only be moved between adjacent applied patches."
-            else:
-                message = "Changes can only be moved from applied patches."
-            self._show_status(message)
-
-    async def _dispatch_move(
-        self,
-        item: TreeItem,
-        node: TreeNode[TreeItem],
-        *,
-        toward_newer: bool,
-        line_selection: HunkLineSelection | None = None,
-    ) -> TreeItem:
-        if item.is_patch and line_selection is None:
-            return await self._reorder_selected_patch(item, toward_newer=toward_newer)
-        elif item.is_unstaged:
-            if toward_newer:
-                if line_selection is not None:
-                    await self._confirm_discard_selected_lines(item, line_selection)
-                    raise MoveNotPerformed()
-                self._move_paths(item, node)
-                raise MoveNotPerformed(
-                    "Unstaged changes are at the edge." if item.is_file_group else ""
-                )
-            return await self._move_changes_between_areas(item, node, line_selection)
-        elif item.is_staged:
-            if toward_newer:
-                return await self._move_changes_between_areas(item, node, line_selection)
-            else:
-                return await self._move_staged_changes_to_current_patch(item, node, line_selection)
-        elif item.patch_name is not None:
-            if self._is_current(item) and toward_newer:
-                return await self._spill_current_patch_changes(item, node, line_selection)
-            else:
-                return await self._move_patch_changes(
-                    item, node, line_selection, toward_newer=toward_newer
-                )
-
-        raise MoveNotPerformed()
-
-    def _move_paths(self, item: TreeItem, node: TreeNode[TreeItem]) -> tuple[str, ...]:
-        paths = self._selected_paths(node) if item.is_file_group else (item.require_file_path(),)
-        if not paths:
-            raise MoveNotPerformed("No files to move in this group.")
-        return paths
-
-    async def _reorder_selected_patch(self, item: TreeItem, *, toward_newer: bool) -> TreeItem:
-        patch_name = item.require_patch_name()
-
-        direction = "toward newer patches" if toward_newer else "toward older patches"
-        self._show_status(f"Moving patch {patch_name} one position {direction}...")
-        result = await asyncio.to_thread(
-            self.repository.move_patch_one_step,
-            patch_name,
-            toward_newer=toward_newer,
-        )
-
-        if result == PatchMoveResult.STACK_EDGE:
-            position = "top" if toward_newer else "bottom"
-            raise MoveNotPerformed(f"Patch {patch_name} is already at the {position} of the stack.")
-        elif result == PatchMoveResult.APPLICATION_BOUNDARY:
-            raise MoveNotPerformed(
-                "Patches cannot be reordered across the applied/unapplied boundary."
-            )
-        return item.as_selection()
-
-    async def _move_patch_changes(
-        self,
-        item: TreeItem,
-        node: TreeNode[TreeItem],
-        line_selection: HunkLineSelection | None,
-        *,
-        toward_newer: bool,
-    ) -> TreeItem:
-        source_patch = self._get_patch(item.patch_name)
-        if source_patch is None:
-            raise MoveNotPerformed()
-        patch_name = source_patch.name
-        direction = "newer" if toward_newer else "older"
-        self._show_status(f"Moving {item.title} {direction} from patch {patch_name}...")
-        if line_selection is not None:
-            result, moved_to = await asyncio.to_thread(
-                self.repository.move_patch_lines,
-                patch_name,
-                line_selection,
-                toward_newer=toward_newer,
-            )
-        elif item.is_hunk:
-            result, moved_to = await asyncio.to_thread(
-                self.repository.move_patch_change,
-                patch_name,
-                item.require_file_path(),
-                toward_newer=toward_newer,
-                hunk_diff=item.diff_text,
-            )
-        else:
-            result, moved_to = await asyncio.to_thread(
-                self.repository.move_patch_changes,
-                patch_name,
-                self._move_paths(item, node),
-                toward_newer=toward_newer,
-            )
-        if result != PatchChangeMoveResult.MOVED:
-            raise PatchChangeMoveError(result, patch_name)
-        if moved_to is None:
-            raise MoveNotPerformed(f"Could not determine the destination patch for {item.title}.")
-        return (
-            item.as_selection()
-            if line_selection is not None
-            else item.as_selection(patch_name=moved_to)
-        )
-
-    async def _move_changes_between_areas(
-        self,
-        item: TreeItem,
-        node: TreeNode[TreeItem],
-        line_selection: HunkLineSelection | None,
-    ) -> TreeItem:
-        stage = item.is_unstaged
-        if line_selection is not None:
-            await asyncio.to_thread(
-                self.repository.move_selected_lines, line_selection, stage=stage
-            )
-            return item.as_selection()
-        target_area = "staged" if stage else "unstaged"
-        paths = self._move_paths(item, node)
-
-        verb = "Staging" if stage else "Unstaging"
-        target = "hunk" if item.is_hunk else "files"
-        self._show_status(f"{verb} {target} in {item.title}...")
-        if item.hunk_index is None:
-            operation = self.repository.stage_files if stage else self.repository.unstage_files
-            await asyncio.to_thread(operation, paths)
-        else:
-            operation = self.repository.stage_hunk if stage else self.repository.unstage_hunk
-            await asyncio.to_thread(operation, item.require_file_path(), item.hunk_index)
-
-        preferred_selection = item.as_selection(change_area=target_area)
-        return preferred_selection
-
-    async def _move_staged_changes_to_current_patch(
-        self,
-        item: TreeItem,
-        node: TreeNode[TreeItem],
-        line_selection: HunkLineSelection | None,
-    ) -> TreeItem:
-        paths = self._move_paths(item, node)
-        current_patch = self._current_patch
-        if current_patch is None:
-            raise MoveNotPerformed("There is no current patch to refresh.")
-        self._show_status(f"Moving {item.title} into the current patch...")
-        if line_selection is not None:
-            await asyncio.to_thread(
-                self.repository.refresh_staged_lines_to_current_patch, line_selection
-            )
-            return item.as_selection()
-        if item.is_hunk:
-            await asyncio.to_thread(
-                self.repository.refresh_staged_hunk_to_current_patch,
-                item.require_file_path(),
-                item.diff_text,
-            )
-        else:
-            await asyncio.to_thread(self.repository.refresh_staged_files_to_current_patch, paths)
-        return item.as_selection(patch_name=current_patch.name)
-
-    async def _spill_current_patch_changes(
-        self,
-        item: TreeItem,
-        node: TreeNode[TreeItem],
-        line_selection: HunkLineSelection | None,
-    ) -> TreeItem:
-        if line_selection is not None:
-            self._show_status(f"Moving selected lines in {item.title} into staged changes...")
-            await asyncio.to_thread(
-                self.repository.move_current_patch_lines_to_staged, line_selection
-            )
-            return item.as_selection()
-        paths = self._move_paths(item, node)
-        self._show_status(f"Moving {item.title} out of the current patch...")
-        if item.is_hunk:
-            await asyncio.to_thread(
-                self.repository.spill_current_patch_hunk, item.require_file_path(), item.diff_text
-            )
-        else:
-            await asyncio.to_thread(self.repository.spill_current_patch_files, paths)
-        return item.as_selection(change_area="staged")
+            self._show_status(str(error) or "No changes moved.")
 
     async def action_choose_move_target(self, preview: bool = False) -> None:
         node = self.patch_tree.cursor_node
@@ -1439,43 +1148,22 @@ class StgLayersApp(App[None]):
             return
         if not (item.change_area or item.patch_name):
             return
-        async with self._handle_repository_conflict_error(), self._handle_move_status():
+        async with self._handle_move_errors():
             lines = self.diff_view.selected_lines(item) if preview else None
-            paths = (lines.path,) if lines else self._target_move_paths(item, node)
-            selection = ChangeSelection(
-                MoveTarget(change_area=item.change_area, patch_name=item.patch_name),
-                paths,
-                hunk_diff=item.diff_text if item.is_hunk and not preview else None,
-                lines=lines,
-                whole_patch=item.is_patch and not preview,
-            )
+            source = capture_move_source(node, item, lines=lines)
             if not await self._ensure_repository_ready():
                 return
-            patches = tuple(
-                patch
-                for patch in self._require_loaded_patches()
-                if patch.status != PatchStatus.HIDDEN
-            )
-            if self.newest_first:
-                patches = tuple(reversed(patches))
-            targets = (
-                MoveTarget(change_area="unstaged"),
-                MoveTarget(change_area="staged"),
-            ) + tuple(MoveTarget(patch_name=patch.name) for patch in patches)
+            mover = self._mover
+            selection = mover.target_selection(source)
+            targets = mover.move_targets(selection.source, newest_first=self.newest_first)
             self.push_screen(
                 MoveTargetDialog(
                     f"selected lines of {lines.path}" if lines else item.title,
-                    tuple(target for target in targets if target != selection.source),
-                    patches=patches,
+                    targets,
+                    patches=self._require_loaded_patches(),
                 ),
                 lambda target: self._on_move_target(selection, target),
             )
-
-    def _target_move_paths(self, item: TreeItem, node: TreeNode[TreeItem]) -> tuple[str, ...]:
-        if item.is_patch:
-            patch = self._get_patch(item.patch_name)
-            return tuple(file.path for file in patch.files) if patch else ()
-        return self._move_paths(item, node)
 
     def _on_move_target(self, selection: ChangeSelection, target: MoveTarget | None) -> None:
         if target is not None:
@@ -1512,16 +1200,9 @@ class StgLayersApp(App[None]):
         if not await self._ensure_repository_ready():
             return
         async with self._handle_repository_conflict_error():
-            self._show_status(f"Moving changes to {target.label}...")
-            await asyncio.to_thread(
-                self.repository.move_to_target, selection, target, message=message
-            )
-            preferred = (
-                TreeItem.for_patch_selection(target.patch_name)
-                if target.patch_name is not None
-                else TreeItem.for_change_group(target.change_area or "unstaged")[0].as_selection()
-            )
-            await self._load_stack(preferred_selection=preferred)
+            self._show_status(f"Moving {selection.description} to {target.description}...")
+            result = await self._mover.move_to_target(selection, target, message=message)
+            await self._reload_after_move(result)
 
     async def action_discard_preview_lines(self) -> None:
         item = self._shown_item
@@ -1529,42 +1210,34 @@ class StgLayersApp(App[None]):
             return
         async with self._handle_repository_conflict_error():
             selection = self.diff_view.selected_lines(item)
-            if await self._ensure_repository_ready():
-                await self._confirm_discard_selected_lines(item, selection)
+            if not await self._ensure_repository_ready():
+                return
 
-    async def _confirm_discard_selected_lines(
-        self, item: TreeItem, selection: HunkLineSelection
-    ) -> None:
-        def confirmed(result: bool | None) -> None:
-            if result:
-                self.run_worker(self._discard_selected_lines(item, selection), exclusive=True)
+            def confirmed(result: bool | None) -> None:
+                if result:
+                    self.run_worker(self._discard_selected_lines(item, selection), exclusive=True)
+                else:
+                    self._show_status("Discard cancelled.")
 
-        diffstat = await asyncio.to_thread(
-            self.repository.discarded_lines_diffstat,
-            selection,
-            staged=item.is_staged,
-            patch_name=item.patch_name,
-        )
-        self.push_screen(
-            DiscardChangesDialog(
-                f"selected lines of {selection.path}",
-                diffstat=diffstat,
-                source=f"patch {item.patch_name}" if item.patch_name else item.change_area,
-            ),
-            confirmed,
-        )
+            diffstat = await asyncio.to_thread(
+                self.repository.discarded_lines_diffstat,
+                selection,
+                staged=item.is_staged,
+                patch_name=item.patch_name,
+            )
+            self.push_screen(
+                DiscardChangesDialog(
+                    f"selected lines of {selection.path}",
+                    diffstat=diffstat,
+                    source=f"patch {item.patch_name}" if item.patch_name else item.change_area,
+                ),
+                confirmed,
+            )
 
     async def _discard_selected_lines(self, item: TreeItem, selection: HunkLineSelection) -> None:
         if not await self._ensure_repository_ready():
             return
         async with self._handle_repository_conflict_error():
-            self._show_status(f"Discarding selected lines in {selection.path}...")
-            await asyncio.to_thread(
-                self.repository.discard_selected_lines,
-                selection,
-                staged=item.is_staged,
-                patch_name=item.patch_name,
-            )
-            await self._load_stack(
-                preferred_selection=item.as_selection(), expansion_fallback_path=selection.path
-            )
+            self._show_status(f"Discarding {item.describe(selected_lines=True)}...")
+            result = await self._mover.discard_lines(item, selection)
+            await self._reload_after_move(result)

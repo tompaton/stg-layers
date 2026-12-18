@@ -26,6 +26,10 @@ class MoveTarget:
     def label(self) -> str:
         return self.change_area.title() if self.change_area else f"Patch: {self.patch_name}"
 
+    @property
+    def description(self) -> str:
+        return f"{self.change_area} changes" if self.change_area else f"patch {self.patch_name}"
+
 
 @dataclass(frozen=True)
 class ChangeSelection:
@@ -34,6 +38,18 @@ class ChangeSelection:
     hunk_diff: str | None = None
     lines: HunkLineSelection | None = None
     whole_patch: bool = False
+
+    @property
+    def description(self) -> str:
+        if self.whole_patch:
+            return f"changes from {self.source.description}"
+        if self.lines:
+            return f"selected lines in {self.lines.path}"
+        if self.hunk_diff:
+            return f"a hunk in {self.paths[0]}"
+        if len(self.paths) == 1:
+            return self.paths[0]
+        return f"{len(self.paths)} files"
 
 
 @dataclass(frozen=True)

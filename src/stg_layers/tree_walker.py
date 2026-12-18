@@ -6,6 +6,8 @@ from dataclasses import replace
 from textual.widgets._tree import TreeNode
 
 from stg_layers.models import FileChange, TreeItem
+from stg_layers.mover import MoveNotPerformed, MoveSource
+from stg_layers.partial_diff import HunkLineSelection
 
 
 def _next_sibling_file(
@@ -168,3 +170,31 @@ def selected_changes(node: TreeNode[TreeItem]) -> tuple[FileChange, ...]:
         for child in iter_nodes(node)
         if child.data and child.data.is_file and child.data.file_change is not None
     )
+
+
+def capture_move_source(
+    node: TreeNode[TreeItem],
+    item: TreeItem,
+    *,
+    lines: HunkLineSelection | None = None,
+    advance: bool = False,
+) -> MoveSource:
+    """Capture paths and the next selection before the tree can change."""
+    if lines is not None:
+        return MoveSource(item, (lines.path,), lines)
+    if item.is_file_or_hunk:
+        return MoveSource(
+            item,
+            (item.require_file_path(),),
+            next_item=next_change_selection(node, item) if advance else None,
+        )
+    if item.is_file_group:
+        paths = tuple(
+            child.data.require_file_path()
+            for child in iter_nodes(node)
+            if child.data is not None and child.data.is_file
+        )
+        if not paths:
+            raise MoveNotPerformed("No files to move in this group.")
+        return MoveSource(item, paths, next_item=item.as_group_selection() if advance else None)
+    return MoveSource(item, ())

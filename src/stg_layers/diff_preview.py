@@ -254,7 +254,7 @@ class DiffPreview(DiffTextArea):
         Binding("p", "previous_hunk", "Previous hunk", priority=True, show=True),
         Binding("enter", "apply_change", "Stage/unstage", priority=True, show=False),
         Binding("s", "app.preview_line_shortcut(False)", "Stage/Move lines", priority=True),
-        Binding("d", "app.preview_line_shortcut(True)", "Move/Discard lines", priority=True),
+        Binding("d", "app.preview_line_shortcut(True)", "Move/Unstage lines", priority=True),
         Binding("delete", "discard_preview_lines", "Discard lines", priority=True, show=False),
     ]
 

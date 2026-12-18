@@ -2288,6 +2288,29 @@ def test_staging_hunk_refreshes_preview_and_preserves_expanded_file() -> None:
     asyncio.run(run_app())
 
 
+def test_move_progress_and_reload_failure_status() -> None:
+    class FailingReloadRepository(FixtureRepository):
+        def load_stack(self) -> tuple[Patch, ...]:
+            if self.actions:
+                raise RepositoryError("reload failed")
+            return super().load_stack()
+
+    async def run_app() -> None:
+        app = StgLayersApp(FailingReloadRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            tree.move_cursor(tree.root.children[0].children[0])
+            tree.focus()
+            messages: list[str] = []
+            app._show_status = lambda message: messages.append(message)
+            await pilot.press("ctrl+down")
+            await pilot.pause()
+            assert messages == ["Moving unstaged.py down...", "Error: reload failed"]
+
+    asyncio.run(run_app())
+
+
 def test_ctrl_down_moves_file_from_unstaged_to_staged_then_current_patch() -> None:
     async def run_app() -> None:
         change = FixtureRepository()._file_change("moving.py", "old", "new")
@@ -2303,6 +2326,8 @@ def test_ctrl_down_moves_file_from_unstaged_to_staged_then_current_patch() -> No
 
             selected = tree.cursor_node
             assert selected is not None and selected.data is not None
+            status = app.query_one("#status", Static)
+            assert str(status.render()) == "Staged moving.py."
             assert selected.data.change_area == "staged"
             assert selected.data.file_path == "moving.py"
             await pilot.press("ctrl+down")
@@ -2313,6 +2338,7 @@ def test_ctrl_down_moves_file_from_unstaged_to_staged_then_current_patch() -> No
             assert selected.data.patch_name == "types [notes]"
             assert selected.data.file_path == "moving.py"
             assert repository.moved_files == ["moving.py"]
+            assert str(status.render()) == "Moved moving.py to patch types [notes]."
 
     asyncio.run(run_app())
 
@@ -3698,10 +3724,7 @@ def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
             await pilot.press("space", "l")
             menu = app.screen
             assert isinstance(menu, CommandMenu)
-            assert [command.label for command in menu.commands] == [
-                "Stage lines",
-                "Discard unstaged lines…",
-            ]
+            assert [command.label for command in menu.commands] == ["Stage lines"]
             await pilot.press("escape")
             assert app.screen is menu and menu.menu_title.startswith("Selection")
             await pilot.press("escape")
@@ -4889,16 +4912,19 @@ def test_preview_keys_move_selected_lines_only(
             index = git.index_tree()
             await pilot.pause()
             bindings = app.screen.active_bindings
-            assert bindings["d"].binding.show
             if stage:
                 assert bindings["s"].binding.show
-            else:
-                assert "s" not in bindings
-            if stage:
+                assert "d" not in bindings
+                await pilot.press("d")
+                assert preview.has_focus
                 await pilot.press("space", "l", "d")
+                assert isinstance(app.screen, CommandMenu)
                 assert git.index_tree() == index
-                assert isinstance(app.screen, DiscardChangesDialog)
-                await pilot.press("escape")
+                assert path.read_text() == worktree
+                await pilot.press("escape", "escape")
+            else:
+                assert bindings["d"].binding.show
+                assert "s" not in bindings
             await pilot.press("s" if stage else "d")
             await pilot.pause()
             expected = (
@@ -4943,13 +4969,13 @@ def test_preview_line_selection_rejects_multiple_hunks_and_supports_reverse_sele
             await app.run_action("stage_selected_lines")
             assert "single diff hunk" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
-            await app.run_action("remove_selected_lines")
+            await pilot.press("delete")
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert git.index_tree() == index
             preview.move_cursor(
                 (next(i for i, line in enumerate(lines) if line.startswith("@@")), 0)
             )
-            await app.run_action("remove_selected_lines")
+            await pilot.press("delete")
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert "Select added or removed" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
@@ -5353,6 +5379,15 @@ def test_preview_keys_move_selected_lines_between_patches(
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
             await pilot.press("space", "l", "d" if toward_newer else "s")
             await pilot.pause()
+            # Tree expansion and cursor restoration run on successive refreshes.
+            async with asyncio.timeout(3):
+                while (
+                    tree.cursor_node is node
+                    or tree.cursor_node is None
+                    or tree.cursor_node.data is None
+                    or tree.cursor_node.data.patch_name != source
+                ):
+                    await pilot.pause()
             assert git.git.rev_parse("HEAD^{tree}") == tree_before
             assert git.index_tree() == index
             assert path.read_text() == worktree

@@ -182,7 +182,8 @@ Headers and wrapped continuations have blank gutters.
 
 Use **s** and **d** directly or through **Space → l** (Move Lines). For patch
 transfers, **s** moves toward older patches and **d** toward newer patches,
-regardless of tree order.
+regardless of tree order. For unstaged lines, **s** stages and **d** is inactive.
+Use **Delete** to discard selected lines.
 
 | Key | Selected item | Action |
 | --- | --- | --- |
@@ -196,8 +197,7 @@ regardless of tree order.
 | **Space → l → d** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
 | **Space → l → d** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
 | **Space → l → d** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
-| **Space → l → d** | Unstaged file or hunk | Confirm, then discard only the selected added/removed lines within a single hunk. Staged changes are preserved. **Discard cannot be undone.** |
-| **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. |
+| **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. **Discard cannot be undone.** |
 | **Arrow keys** | Any | Move through the diff. |
 | **Shift+Arrow keys** | Any | Select whole lines: Up/Left moves backward; Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
 | **Page Up / Page Down** | Any | Scroll the preview. The mouse wheel also scrolls. |

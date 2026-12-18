@@ -232,6 +232,22 @@ class TreeItem:
             and self.same_context_as(other)
         )
 
+    def describe(self, *, selected_lines: bool = False) -> str:
+        """Describe this selection in an operation message."""
+        if self.is_patch:
+            description = f"patch {self.patch_name}"
+        elif self.is_change_group:
+            description = f"{self.change_area} changes"
+        elif self.change_area and self.file_path:
+            description = self.file_path
+            if self.hunk_index is not None:
+                description += f" / hunk {self.hunk_index + 1}"
+        elif self.change_area and self.directory_path:
+            description = f"{self.directory_path}/"
+        else:
+            description = self.title
+        return f"selected lines in {description}" if selected_lines else description
+
     def require_patch_name(self) -> str:
         if self.patch_name is None:
             raise ValueError("This tree item does not belong to a patch.")
