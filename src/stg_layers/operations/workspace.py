@@ -45,7 +45,7 @@ class CreatePatch(WorkspaceOperation):
             return
         self.app._show_status("Preparing a new patch...")
         async with self.app._handle_repository_conflict_error():
-            template = await asyncio.to_thread(self.app.repository.new_patch_template)
+            template = await asyncio.to_thread(self.app.repository.stg.new_patch_template)
 
             await self.app.push_screen(PatchMessageDialog(template), self._on_patch_message)
 
@@ -55,7 +55,9 @@ class CreatePatch(WorkspaceOperation):
             return
         self.app.run_worker(
             _run_stack_operation(
-                self.app, "Creating patch...", partial(self.app.repository.create_patch, message)
+                self.app,
+                "Creating patch...",
+                partial(self.app.repository.stg.create_patch, message),
             ),
             exclusive=True,
         )

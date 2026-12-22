@@ -32,6 +32,7 @@ from stg_layers.settings import (
     save_tree_expansion,
     tree_state_path,
 )
+from stg_layers.stg import StGit
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
 from stg_layers.tree_walker import walk_nodes
@@ -42,37 +43,18 @@ class StackReader(MoveRepository, Protocol):
     branch: str | None
     remote_url: str | None
 
+    @property
+    def stg(self) -> StGit: ...
+
     def refresh_identity(self) -> None: ...
-
-    def conflicting_files(self) -> tuple[FileConflict, ...]: ...
-
-    def load_stack(self) -> tuple[Patch, ...]: ...
 
     def load_history(self) -> tuple[Commit, ...]: ...
 
-    def load_commit_details(self, oid: str) -> CommitDetails: ...
-
-    def load_staged_changes(self) -> tuple[FileChange, ...]: ...
-
-    def load_unstaged_changes(self) -> tuple[FileChange, ...]: ...
-
     def patch_diffstat(self, patch_name: str) -> str: ...
-
-    def unstaged_diffstat(self, paths: tuple[str, ...], *, hunk_diff: str | None = None) -> str: ...
 
     def discarded_lines_diffstat(
         self, selection: HunkLineSelection, *, staged: bool = False, patch_name: str | None = None
     ) -> str: ...
-
-    def squash_message_template(self, source: str, target: str) -> str: ...
-
-    def new_patch_template(self) -> str: ...
-
-    def create_patch(self, message: str) -> None: ...
-
-    def edit_patch_template(self, patch_name: str) -> str: ...
-
-    def edit_patch(self, patch_name: str, message: str) -> None: ...
 
     def patch_operation(self, operation: str, patch_name: str | None = None) -> None: ...
 
@@ -493,7 +475,7 @@ class StgLayersApp(App[None]):
                 root.add("Unable to load StGit stack", allow_expand=False)
 
         async with self._report_repository_errors(on_error=on_error):
-            conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
+            conflicting_files = await asyncio.to_thread(self.repository.git.conflicting_files)
             if conflicting_files:
                 self._show_status("Merge conflicts detected; repository operations are locked.")
                 await self._show_conflict_dialog(conflicting_files)
@@ -502,9 +484,9 @@ class StgLayersApp(App[None]):
             if not only_if_changed and success_status is None:
                 self._show_status("Loading patch stack and working changes...")
             patches, staged, unstaged, history, _ = await asyncio.gather(
-                asyncio.to_thread(self.repository.load_stack),
-                asyncio.to_thread(self.repository.load_staged_changes),
-                asyncio.to_thread(self.repository.load_unstaged_changes),
+                asyncio.to_thread(self.repository.stg.load_stack),
+                asyncio.to_thread(self.repository.git.load_staged_changes),
+                asyncio.to_thread(self.repository.git.load_unstaged_changes),
                 asyncio.to_thread(self.repository.load_history),
                 asyncio.to_thread(self.repository.refresh_identity),
             )
@@ -643,7 +625,7 @@ class StgLayersApp(App[None]):
 
     async def _load_commit_details(self, oid: str) -> None:
         try:
-            details = await asyncio.to_thread(self.repository.load_commit_details, oid)
+            details = await asyncio.to_thread(self.repository.git.commit_details, oid)
         except RepositoryError as error:
             self._show_status(f"Could not load commit {oid[:12]}: {error}")
             return
@@ -673,7 +655,7 @@ class StgLayersApp(App[None]):
         if self._conflict_locked:
             return False
         async with self._report_repository_errors():
-            conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
+            conflicting_files = await asyncio.to_thread(self.repository.git.conflicting_files)
             if conflicting_files:
                 await self._show_conflict_dialog(conflicting_files)
                 return False
@@ -703,7 +685,7 @@ class StgLayersApp(App[None]):
     def _handle_repository_conflict_error(self) -> AbstractAsyncContextManager[None]:
         async def handle_error(error: RepositoryError) -> None:
             try:
-                conflicting_files = await asyncio.to_thread(self.repository.conflicting_files)
+                conflicting_files = await asyncio.to_thread(self.repository.git.conflicting_files)
             except RepositoryError as conflict_check_error:
                 self._show_status(
                     f"Error: {error}; could not check for conflicts: {conflict_check_error}"
@@ -724,7 +706,7 @@ class StgLayersApp(App[None]):
         await self.push_screen(
             ConflictDialog(
                 operation_failed=operation_failed,
-                load_conflicting_files=self.repository.conflicting_files,
+                load_conflicting_files=self.repository.git.conflicting_files,
                 conflicting_files=conflicting_files,
                 stash_reference=self.repository.stack_operation_stash_reference
                 if operation_failed

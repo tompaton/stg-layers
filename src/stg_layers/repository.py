@@ -10,9 +10,6 @@ from stg_layers.errors import RepositoryError
 from stg_layers.git import Git, extract_hunk_diff
 from stg_layers.models import (
     Commit,
-    CommitDetails,
-    FileChange,
-    FileConflict,
     FileStatus,
     Patch,
     PatchStatus,
@@ -69,14 +66,13 @@ class StGitRepository:
         self.branch = self.git.current_branch()
         self.remote_url = self.git.remote_url()
 
-    def has_conflicts(self) -> bool:
-        return self.git.has_conflicts()
-
-    def conflicting_files(self) -> tuple[FileConflict, ...]:
-        return self.git.conflicting_files()
-
-    def has_local_changes(self) -> bool:
-        return self.git.has_local_changes()
+    @property
+    def current_patch(self) -> Patch | None:
+        """Read the current patch without loading the other patches' diffs."""
+        for name, status, description in self.stg.series(descriptions=True):
+            if status == PatchStatus.CURRENT:
+                return self.stg.load_patch(name, status, description)
+        return None
 
     def _ensure_patch_stack_is_safe(self) -> None:
         if self._pending_stack_operation:
@@ -84,7 +80,7 @@ class StGitRepository:
                 "Cannot modify the patch stack while a previous stack operation is awaiting "
                 "Undo or Refresh."
             )
-        if self.has_conflicts():
+        if self.git.has_conflicts():
             raise RepositoryError(
                 "Cannot modify the patch stack while the repository has merge conflicts."
             )
@@ -105,7 +101,7 @@ class StGitRepository:
         new_stash = self.git.stash()
         if new_stash is None:
             return None
-        if self.has_local_changes():
+        if self.git.has_local_changes():
             try:
                 self._restore_stash(new_stash)
             except RepositoryError as restore_error:
@@ -158,7 +154,7 @@ class StGitRepository:
 
         def record_mutation(steps: int, error: RepositoryError | None) -> None:
             nonlocal undo_count
-            if error is None or self.has_conflicts():
+            if error is None or self.git.has_conflicts():
                 undo_count += steps
 
         stg = StGit(self.commands, after_mutation=record_mutation)
@@ -184,7 +180,7 @@ class StGitRepository:
         stash_commit: str | None,
         undo_count: int,
     ) -> None:
-        if self.has_conflicts():
+        if self.git.has_conflicts():
             self._pending_stack_operation = True
             self._pending_stack_stash = stash_commit
             self._pending_stash_restore_conflict = False
@@ -240,9 +236,6 @@ class StGitRepository:
         self, selection: ChangeSelection, target: MoveTarget, *, message: str | None = None
     ) -> None:
         RepositoryChangeMover(self).move(selection, target, message)
-
-    def squash_message_template(self, source: str, target: str) -> str:
-        return self.stg.squash_message_template(source, target)
 
     def move_patch_one_step(
         self,
@@ -338,12 +331,7 @@ class StGitRepository:
         if target_name is None:
             raise RepositoryError("StGit did not identify an adjacent destination patch.")
 
-        source_patch = next(
-            (patch for patch in self.load_stack() if patch.name == patch_name),
-            None,
-        )
-        if source_patch is None:
-            raise RepositoryError(f"Patch {patch_name!r} disappeared from the StGit stack.")
+        source_patch = self.stg.load_patch(*series[patch_index])
         selected_diffs = [
             (path, self._selected_patch_change_diff(source_patch, patch_name, path, hunk_diff))
             for path, hunk_diff in changes
@@ -548,7 +536,7 @@ class StGitRepository:
         self._pending_stack_undo_count = 0
 
     def refresh_stack_operation(self) -> str | None:
-        if self.has_conflicts():
+        if self.git.has_conflicts():
             raise RepositoryError("Resolve merge conflicts in the repository before refreshing.")
         if self._pending_stack_stash is None:
             self._pending_stack_operation = False
@@ -572,24 +560,6 @@ class StGitRepository:
         self._pending_stack_operation = False
         self._pending_stack_undo_count = 0
         return None
-
-    def stage_files(self, paths: tuple[str, ...]) -> None:
-        self.git.stage_files(paths)
-
-    def unstage_files(self, paths: tuple[str, ...]) -> None:
-        self.git.unstage_files(paths)
-
-    def new_patch_template(self) -> str:
-        return self.stg.new_patch_template()
-
-    def create_patch(self, message: str) -> None:
-        self.stg.create_patch(message)
-
-    def edit_patch_template(self, patch_name: str) -> str:
-        return self.stg.edit_patch_template(patch_name)
-
-    def edit_patch(self, patch_name: str, message: str) -> None:
-        self.stg.edit_patch(patch_name, message)
 
     def _save_other_staged_changes(
         self,
@@ -687,7 +657,7 @@ class StGitRepository:
 
     def refresh_staged_lines_to_current_patch(self, selection: HunkLineSelection) -> None:
         self._ensure_patch_stack_is_safe()
-        if not any(patch.status == PatchStatus.CURRENT for patch in self.load_stack()):
+        if self.current_patch is None:
             raise RepositoryError("There is no current patch to refresh.")
         file = next(
             (file for file in self.git.load_staged_changes() if file.path == selection.path), None
@@ -704,9 +674,7 @@ class StGitRepository:
 
     def move_current_patch_lines_to_staged(self, selection: HunkLineSelection) -> None:
         self._ensure_patch_stack_is_safe()
-        current = next(
-            (patch for patch in self.load_stack() if patch.status == PatchStatus.CURRENT), None
-        )
+        current = self.current_patch
         if current is None:
             raise RepositoryError("There is no current patch to move lines from.")
         file = next((file for file in current.files if file.path == selection.path), None)
@@ -722,9 +690,7 @@ class StGitRepository:
 
     def _move_current_patch_hunk(self, path: str, hunk_diff: str, *, spill: bool) -> None:
         self._ensure_patch_stack_is_safe()
-        current = next(
-            (patch for patch in self.load_stack() if patch.status == PatchStatus.CURRENT), None
-        )
+        current = self.current_patch
         if current is None:
             raise RepositoryError("There is no current patch to move a hunk to or from.")
         files = current.files if spill else self.git.load_staged_changes()
@@ -739,9 +705,6 @@ class StGitRepository:
     def patch_diffstat(self, patch_name: str) -> str:
         return self.git.diffstat(self.stg.show(patch_name, binary=True))
 
-    def unstaged_diffstat(self, paths: tuple[str, ...], *, hunk_diff: str | None = None) -> str:
-        return self.git.unstaged_diffstat(paths, hunk_diff=hunk_diff)
-
     def discarded_lines_diffstat(
         self, selection: HunkLineSelection, *, staged: bool = False, patch_name: str | None = None
     ) -> str:
@@ -750,7 +713,8 @@ class StGitRepository:
         return self.git.discarded_lines_diffstat(selection, staged=staged)
 
     def _discard_patch_lines_diff(self, name: str, selection: HunkLineSelection) -> str:
-        patch = next((patch for patch in self.load_stack() if patch.name == name), None)
+        entry = next((entry for entry in self.stg.series() if entry[0] == name), None)
+        patch = self.stg.load_patch(*entry) if entry else None
         file = (
             next((file for file in patch.files if file.path == selection.path), None)
             if patch
@@ -803,23 +767,5 @@ class StGitRepository:
 
         self._run_stack_transaction(discard)
 
-    def stage_hunk(self, path: str, hunk_index: int) -> None:
-        self.git.stage_hunk(path, hunk_index)
-
-    def unstage_hunk(self, path: str, hunk_index: int) -> None:
-        self.git.unstage_hunk(path, hunk_index)
-
-    def load_stack(self) -> tuple[Patch, ...]:
-        return self.stg.load_stack()
-
     def load_history(self) -> tuple[Commit, ...]:
         return self.git.recent_commits(self.stg.base_commit(), limit=50)
-
-    def load_commit_details(self, oid: str) -> CommitDetails:
-        return self.git.commit_details(oid)
-
-    def load_staged_changes(self) -> tuple[FileChange, ...]:
-        return self.git.load_staged_changes()
-
-    def load_unstaged_changes(self) -> tuple[FileChange, ...]:
-        return self.git.load_unstaged_changes()

@@ -5,15 +5,15 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
+from stg_layers.git import Git
 from stg_layers.models import Patch, PatchStatus, TreeItem
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 
 
 class MoveRepository(Protocol):
-    def stage_files(self, paths: tuple[str, ...]) -> None: ...
-
-    def unstage_files(self, paths: tuple[str, ...]) -> None: ...
+    @property
+    def git(self) -> Git: ...
 
     def refresh_staged_files_to_current_patch(self, paths: tuple[str, ...]) -> None: ...
 
@@ -44,10 +44,6 @@ class MoveRepository(Protocol):
     def discard_selected_lines(
         self, selection: HunkLineSelection, *, staged: bool = False, patch_name: str | None = None
     ) -> None: ...
-
-    def stage_hunk(self, path: str, hunk_index: int) -> None: ...
-
-    def unstage_hunk(self, path: str, hunk_index: int) -> None: ...
 
     def move_to_target(
         self, selection: ChangeSelection, target: MoveTarget, *, message: str | None = None
@@ -221,13 +217,14 @@ class MoveController:
     async def _move_changes_between_areas(self, source: MoveSource) -> MoveResult:
         item = source.item
         stage = item.is_unstaged
+        git = self.repository.git
         if source.lines is not None:
             await asyncio.to_thread(self.repository.move_selected_lines, source.lines, stage=stage)
         elif item.hunk_index is None:
-            operation = self.repository.stage_files if stage else self.repository.unstage_files
+            operation = git.stage_files if stage else git.unstage_files
             await asyncio.to_thread(operation, source.paths)
         else:
-            operation = self.repository.stage_hunk if stage else self.repository.unstage_hunk
+            operation = git.stage_hunk if stage else git.unstage_hunk
             await asyncio.to_thread(operation, item.require_file_path(), item.hunk_index)
 
         verb = "Staged" if stage else "Unstaged"

@@ -2,6 +2,7 @@ import asyncio
 import threading
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from rich.style import Style
@@ -48,6 +49,7 @@ from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult, StGitRepository
 from stg_layers.search import Search, TreeMatch
 from stg_layers.settings import ViewSettings
+from stg_layers.stg import StGit
 from stg_layers.stg_commands import StgCommands
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_view import LayerTree
@@ -74,6 +76,8 @@ class FixtureRepository:
     branch: str | None = "feature/read-browser"
 
     def __init__(self) -> None:
+        self.git = Mock(spec=Git, wraps=self)
+        self.stg = Mock(spec=StGit, wraps=self)
         self.actions: list[tuple[str, str, int | None]] = []
         self.discarded_hunks: list[tuple[str, str]] = []
         self.created_messages: list[str] = []
@@ -104,7 +108,7 @@ class FixtureRepository:
     def load_history(self) -> tuple[Commit, ...]:
         return ()
 
-    def load_commit_details(self, oid: str) -> CommitDetails:
+    def commit_details(self, oid: str) -> CommitDetails:
         return CommitDetails("", ())
 
     def conflicting_files(self) -> tuple[FileConflict, ...]:
@@ -2531,7 +2535,7 @@ def test_create_patch_dialog_passes_edited_template_to_repository() -> None:
             await pilot.pause()
 
             message = app.screen.query_one("#patch-message", TextArea)
-            assert message.text == repository.new_patch_template()
+            assert message.text == repository.stg.new_patch_template()
             edited_message = "Patch: dialog-created\nAuthor: Test <test@example.invalid>\n"
             message.load_text(edited_message)
             await pilot.click("#create-patch")
@@ -2576,7 +2580,7 @@ def test_edit_selected_patch_opens_template_and_updates_patch_message() -> None:
 
             dialog = app.screen
             message = dialog.query_one("#patch-message", TextArea)
-            assert message.text == repository.edit_patch_template("types [notes]")
+            assert message.text == repository.stg.edit_patch_template("types [notes]")
             edited_message = "Patch: types [notes]\n\nEdited patch body\n"
             message.load_text(edited_message)
             await pilot.click("#create-patch")
@@ -4332,7 +4336,7 @@ def test_commit_diff_stat_waits_for_pending_details() -> None:
         def load_history(self) -> tuple[Commit, ...]:
             return (Commit("a" * 40, "Pending commit"),)
 
-        def load_commit_details(self, oid: str) -> CommitDetails:
+        def commit_details(self, oid: str) -> CommitDetails:
             self.loads += 1
             assert self.release.wait(timeout=5)
             return CommitDetails(oid, (self._file_change("pending.py", "old", "new"),))
@@ -4374,7 +4378,7 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
                 Commit("b" * 40, "Older commit"),
             )
 
-        def load_commit_details(self, oid: str) -> CommitDetails:
+        def commit_details(self, oid: str) -> CommitDetails:
             self.loaded_commits.append(oid)
             return CommitDetails(
                 f"commit {oid}\nAuthor: Test <test@example.invalid>\nDate:   Today\n\n"
@@ -4973,14 +4977,14 @@ def test_repository_history_starts_at_the_stack_base(line_repository: StGitRepos
     repository.git.git.run("git", "update-ref", "refs/remotes/origin/main", base)
     repository.commands.run("stg", "new", "-m", "Applied patch\n\nFull message", "applied")
     assert repository.git.head_commit() != base
-    (patch,) = repository.load_stack()
+    (patch,) = repository.stg.load_stack()
     assert patch.commit_header.startswith(f"commit {repository.git.head_commit()}\nAuthor: Test")
     assert "\nDate:   " in patch.commit_header
     assert patch.commit_header.endswith("Applied patch\n\nFull message")
     assert repository.load_history() == (Commit(base, "base", "origin/main"),)
     assert any(
         file.path == "src/tracked.txt" and "+line 99" in file.diff_text
-        for file in repository.load_commit_details(base).files
+        for file in repository.git.commit_details(base).files
     )
 
 
@@ -5403,10 +5407,12 @@ def test_d_moves_selected_current_patch_lines_into_staged(
             assert git.git.run("git", "show", "HEAD:other.txt") == "other changed\n"
             assert (repository.root / "other.txt").read_text() == "other staged again\n"
             file = next(
-                file for file in repository.load_staged_changes() if file.path == "src/tracked.txt"
+                file
+                for file in repository.git.load_staged_changes()
+                if file.path == "src/tracked.txt"
             )
             assert "+new 10" in file.diff_text and "+staged 30" in file.diff_text
-            (unstaged,) = repository.load_unstaged_changes()
+            (unstaged,) = repository.git.load_unstaged_changes()
             assert "+unstaged 50" in unstaged.diff_text and "+new 10" not in unstaged.diff_text
             assert preview.has_focus
             assert tree.cursor_node is not None and tree.cursor_node.data is not None
@@ -5519,7 +5525,7 @@ def test_preview_keys_move_selected_lines_between_patches(
             assert git.git.rev_parse("HEAD^{tree}") == tree_before
             assert git.index_tree() == index
             assert path.read_text() == worktree
-            patches = repository.load_stack()
+            patches = repository.stg.load_stack()
             assert (
                 "+new 10"
                 not in next(
@@ -5670,7 +5676,7 @@ def test_move_target_picker_moves_captured_selection(
             assert MoveTarget(change_area=source) not in app.screen.targets
             assert MoveTarget(patch_name="target") in app.screen.targets
             await pilot.press("escape")
-            assert repository.load_stack()[0].files == ()
+            assert repository.stg.load_stack()[0].files == ()
             await pilot.press("m")
             dialog = app.screen
             assert isinstance(dialog, MoveTargetDialog)
@@ -5680,7 +5686,7 @@ def test_move_target_picker_moves_captured_selection(
             await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause()
-            patch = repository.load_stack()[0]
+            patch = repository.stg.load_stack()[0]
             assert "+new 10" in patch.diff_text
             assert ("+new 70" in patch.diff_text) == (scope in ("group", "file"))
             assert ("+other changed" in patch.diff_text) == (scope == "group")
@@ -5730,17 +5736,17 @@ def test_move_whole_patch_opens_combined_message_before_squashing(
                 message = app.screen.query_one("#patch-message", TextArea)
                 assert "First message" in message.text
                 assert "Second message" in message.text
-                assert len(repository.load_stack()) == 2
+                assert len(repository.stg.load_stack()) == 2
                 if cancel:
                     await pilot.press("escape")
-                    assert len(repository.load_stack()) == 2
+                    assert len(repository.stg.load_stack()) == 2
                 else:
                     message.load_text("Combined message\n\nBoth patches.\n")
                     await pilot.click("#create-patch")
                     await pilot.pause()
                     await app.workers.wait_for_complete()
                     await pilot.pause()
-            (patch,) = repository.load_stack()
+            (patch,) = repository.stg.load_stack()
             assert patch.name == "second"
             assert patch.description == "Combined message"
             assert {file.path for file in patch.files} == {"src/tracked.txt", "other.txt"}
@@ -5803,7 +5809,7 @@ def test_preview_move_target_always_moves_selected_lines(
             await pilot.pause()
             await app.workers.wait_for_complete()
             await pilot.pause()
-            patches = {patch.name: patch for patch in repository.load_stack()}
+            patches = {patch.name: patch for patch in repository.stg.load_stack()}
             assert set(patches) == {"source", "middle", "target"}
             assert patches["source"].description == "Source message"
             assert "+new 10" not in patches["source"].diff_text
@@ -5811,7 +5817,7 @@ def test_preview_move_target_always_moves_selected_lines(
             moved_diff = (
                 patches["target"].diff_text
                 if target_patch
-                else "".join(file.diff_text for file in repository.load_staged_changes())
+                else "".join(file.diff_text for file in repository.git.load_staged_changes())
             )
             assert "+new 10" in moved_diff
             assert "+new 11" not in moved_diff

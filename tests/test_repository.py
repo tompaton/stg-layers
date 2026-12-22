@@ -2,6 +2,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import patch as mock_patch
 
 import pytest
 
@@ -150,13 +151,13 @@ def test_commit_selected_patch_and_uncommit_one_commit(tmp_path: Path) -> None:
 
     repository.patch_operation("commit", "second")
 
-    assert [patch.name for patch in repository.load_stack()] == ["first", "third"]
+    assert [patch.name for patch in repository.stg.load_stack()] == ["first", "third"]
     assert (
         _run(tmp_path, environment, "git", "log", "-1", "--format=%s", "HEAD~2").strip()
         == "Second patch"
     )
     repository.patch_operation("uncommit")
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert len(patches) == 3
     assert "+current layer" in patches[0].diff_text
     assert [patch.name for patch in patches[1:]] == ["first", "third"]
@@ -179,13 +180,13 @@ def test_hide_unhide_and_delete_patch_preserve_local_changes(
     original_status = _run(tmp_path, environment, "git", "status", "--porcelain")
 
     repository.patch_operation("hide", "second")
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert patches["second"].status == PatchStatus.HIDDEN
     repository.patch_operation("unhide", "second")
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert patches["second"].status == PatchStatus.UNAPPLIED
     repository.patch_operation("delete", "second")
-    assert [patch.name for patch in repository.load_stack()] == ["first", "third"]
+    assert [patch.name for patch in repository.stg.load_stack()] == ["first", "third"]
     assert _run(tmp_path, environment, "git", "status", "--porcelain") == original_status
     assert "+staged local" in _run(tmp_path, environment, "git", "diff", "--cached")
     assert (tmp_path / "fourth.txt").read_text(encoding="utf-8") == "unstaged local\n"
@@ -209,13 +210,13 @@ def test_conflicting_patch_operations_can_be_undone(
     with pytest.raises(CommandError):
         repository.patch_operation(operation, patch)
 
-    assert repository.has_conflicts()
+    assert repository.git.has_conflicts()
     assert repository.stack_operation_pending
     repository.undo_stack_operation()
     assert _run(tmp_path, environment, "stg", "series", "--all") == original_series
     assert _run(tmp_path, environment, "git", "rev-parse", "HEAD") == original_head
     assert (tmp_path / "local.txt").read_text(encoding="utf-8") == "local\n"
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert not _run(tmp_path, environment, "git", "stash", "list")
 
 
@@ -228,7 +229,7 @@ def test_uncommit_with_an_empty_patch_stack(tmp_path: Path) -> None:
 
     repository.patch_operation("uncommit")
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert len(patches) == 1
     assert patches[0].status == PatchStatus.CURRENT
     assert "+current layer" in patches[0].diff_text
@@ -248,7 +249,7 @@ def test_delete_selected_patch_in_each_state(tmp_path: Path, status: str) -> Non
 
     repository.patch_operation("delete", "second")
 
-    assert [patch.name for patch in repository.load_stack()] == ["first", "third"]
+    assert [patch.name for patch in repository.stg.load_stack()] == ["first", "third"]
     assert not _run(tmp_path, environment, "git", "status", "--porcelain")
     if status == "applied":
         assert (tmp_path / "other.txt").read_text(encoding="utf-8") == "other\n"
@@ -295,7 +296,7 @@ def test_move_directory_files_between_patches(tmp_path: Path, toward_newer: bool
         target,
     )
 
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert not patches[source].files
     assert {file.path for file in patches[target].files} == set(paths)
     assert (tmp_path / paths[0]).read_text(encoding="utf-8") == "new\n"
@@ -314,7 +315,7 @@ def test_failed_directory_move_rolls_back_all_files(
     environment = _git_environment()
     paths = _create_directory_transfer_stack(tmp_path, environment, True)
     repository = StGitRepository(tmp_path)
-    original_stack = repository.load_stack()
+    original_stack = repository.stg.load_stack()
     original_head = _run(tmp_path, environment, "git", "rev-parse", "HEAD")
     (tmp_path / "local.txt").write_text("preserved\n", encoding="utf-8")
     run = repository.commands.run
@@ -350,10 +351,10 @@ def test_failed_directory_move_rolls_back_all_files(
         assert repository.stack_operation_pending
         repository.undo_stack_operation()
 
-    assert repository.load_stack() == original_stack
+    assert repository.stg.load_stack() == original_stack
     assert _run(tmp_path, environment, "git", "rev-parse", "HEAD") == original_head
     assert (tmp_path / "local.txt").read_text(encoding="utf-8") == "preserved\n"
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert not _run(tmp_path, environment, "git", "stash", "list")
 
 
@@ -363,20 +364,20 @@ def test_directory_spill_and_refresh_preserve_other_staged_and_unstaged_changes(
     environment = _git_environment()
     paths = _create_directory_transfer_stack(tmp_path, environment, False)
     repository = StGitRepository(tmp_path)
-    original_stack = repository.load_stack()
+    original_stack = repository.stg.load_stack()
     (tmp_path / "file.txt").write_text("unrelated staged\n", encoding="utf-8")
     _run(tmp_path, environment, "git", "add", "file.txt")
     (tmp_path / paths[0]).write_text("new\nlocal unstaged\n", encoding="utf-8")
 
     repository.spill_current_patch_files(paths)
 
-    assert not repository.load_stack()[-1].files
+    assert not repository.stg.load_stack()[-1].files
     assert set(
         _run(tmp_path, environment, "git", "diff", "--cached", "--name-only").splitlines()
     ) == {*paths, "file.txt"}
     assert "+local unstaged" in _run(tmp_path, environment, "git", "diff")
     repository.refresh_staged_files_to_current_patch(paths)
-    assert repository.load_stack() == original_stack
+    assert repository.stg.load_stack() == original_stack
     assert (
         _run(tmp_path, environment, "git", "diff", "--cached", "--name-only").strip() == "file.txt"
     )
@@ -387,7 +388,7 @@ def test_directory_spill_checks_all_paths_before_changing_patch(tmp_path: Path) 
     environment = _git_environment()
     paths = _create_directory_transfer_stack(tmp_path, environment, False)
     repository = StGitRepository(tmp_path)
-    original_stack = repository.load_stack()
+    original_stack = repository.stg.load_stack()
     (tmp_path / paths[1]).write_bytes(b"\x00staged change\n")
     _run(tmp_path, environment, "git", "add", "--", paths[1])
     original_index = _run(tmp_path, environment, "git", "write-tree")
@@ -395,7 +396,7 @@ def test_directory_spill_checks_all_paths_before_changing_patch(tmp_path: Path) 
     with pytest.raises(RepositoryError, match="Unstage those changes first"):
         repository.spill_current_patch_files(paths)
 
-    assert repository.load_stack() == original_stack
+    assert repository.stg.load_stack() == original_stack
     assert _run(tmp_path, environment, "git", "write-tree") == original_index
 
 
@@ -404,13 +405,13 @@ def test_directory_refresh_checks_all_paths_before_changing_index(tmp_path: Path
     paths = _create_directory_transfer_stack(tmp_path, environment, False)
     repository = StGitRepository(tmp_path)
     repository.spill_current_patch_files(paths)
-    original_stack = repository.load_stack()
+    original_stack = repository.stg.load_stack()
     original_index = _run(tmp_path, environment, "git", "write-tree")
 
     with pytest.raises(RepositoryError, match="No staged changes remain"):
         repository.refresh_staged_files_to_current_patch((*paths, "missing-file"))
 
-    assert repository.load_stack() == original_stack
+    assert repository.stg.load_stack() == original_stack
     assert _run(tmp_path, environment, "git", "write-tree") == original_index
 
 
@@ -449,7 +450,7 @@ def test_move_patch_one_step_reorders_only_the_selected_patch(tmp_path: Path) ->
 
     result = repository.move_patch_one_step("second", toward_newer=True)
     assert result == PatchMoveResult.MOVED
-    assert tuple(patch.name for patch in repository.load_stack()) == (
+    assert tuple(patch.name for patch in repository.stg.load_stack()) == (
         "first",
         "third",
         "second",
@@ -457,7 +458,7 @@ def test_move_patch_one_step_reorders_only_the_selected_patch(tmp_path: Path) ->
     )
     result = repository.move_patch_one_step("second", toward_newer=False)
     assert result == PatchMoveResult.MOVED
-    assert tuple(patch.name for patch in repository.load_stack()) == (
+    assert tuple(patch.name for patch in repository.stg.load_stack()) == (
         "first",
         "second",
         "third",
@@ -474,7 +475,7 @@ def test_unapplied_patch_move_preserves_order_and_application_state(tmp_path: Pa
     result = repository.move_patch_one_step("fourth", toward_newer=False)
 
     assert result == PatchMoveResult.MOVED
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert tuple(patch.name for patch in patches) == (
         "first",
         "second",
@@ -499,7 +500,7 @@ def test_repeated_unapplied_patch_moves_swap_only_adjacent_patches(
     _run(tmp_path, environment, "stg", "pop", "-n", str(4 - applied_count))
     repository = StGitRepository(tmp_path)
     expected_names = ["first", "second", "third", "fourth"]
-    original_statuses = tuple(patch.status for patch in repository.load_stack())
+    original_statuses = tuple(patch.status for patch in repository.stg.load_stack())
     selected = expected_names[applied_count] if toward_newer else "fourth"
     step = 1 if toward_newer else -1
 
@@ -514,7 +515,7 @@ def test_repeated_unapplied_patch_moves_swap_only_adjacent_patches(
         assert repository.move_patch_one_step(selected, toward_newer=toward_newer) == (
             PatchMoveResult.MOVED
         )
-        patches = repository.load_stack()
+        patches = repository.stg.load_stack()
         assert [patch.name for patch in patches] == expected_names
         assert tuple(patch.status for patch in patches) == original_statuses
 
@@ -524,7 +525,7 @@ def test_repeated_unapplied_patch_moves_swap_only_adjacent_patches(
         else PatchMoveResult.STACK_EDGE
     )
     assert repository.move_patch_one_step(selected, toward_newer=toward_newer) == expected_result
-    assert [patch.name for patch in repository.load_stack()] == expected_names
+    assert [patch.name for patch in repository.stg.load_stack()] == expected_names
 
 
 def test_patch_move_stops_at_stack_and_application_boundaries(tmp_path: Path) -> None:
@@ -555,15 +556,15 @@ def test_conflicting_sink_can_be_undone_to_the_original_stack(tmp_path: Path) ->
     with pytest.raises(CommandError, match="failed"):
         repository.move_patch_one_step("second", toward_newer=False)
 
-    assert repository.has_conflicts()
+    assert repository.git.has_conflicts()
     assert "UU conflict.txt" in _run(tmp_path, environment, "git", "status", "--short")
     _run(tmp_path, environment, "git", "add", "conflict.txt")
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     with pytest.raises(RepositoryError, match="awaiting Undo or Refresh"):
         repository.move_patch_one_step("second", toward_newer=True)
     repository.undo_stack_operation()
 
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert _run(tmp_path, environment, "stg", "series", "--all") == original_series
     assert (tmp_path / "conflict.txt").read_text(encoding="utf-8") == original_content
     assert _run(tmp_path, environment, "git", "rev-parse", "HEAD") == original_head
@@ -578,7 +579,7 @@ def test_stack_reorder_preserves_untracked_changes(tmp_path: Path) -> None:
 
     assert repository.move_patch_one_step("first", toward_newer=True) == (PatchMoveResult.MOVED)
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert [patch.name for patch in patches] == ["second", "first"]
     assert (tmp_path / "local.txt").read_text(encoding="utf-8") == "uncommitted\n"
     assert not _run(tmp_path, environment, "git", "stash", "list")
@@ -595,14 +596,14 @@ def test_push_and_pop_selected_patch(tmp_path: Path) -> None:
 
     repository.patch_operation("pop", "second")
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     second = next(patch for patch in patches if patch.name == "second")
     assert second.status == PatchStatus.UNAPPLIED
     assert sum(patch.status == PatchStatus.UNAPPLIED for patch in patches) == 1
 
     repository.patch_operation("push", "second")
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert next(patch for patch in patches if patch.name == "second").status in {
         PatchStatus.APPLIED,
         PatchStatus.CURRENT,
@@ -622,7 +623,7 @@ def test_push_can_target_a_later_unapplied_patch(tmp_path: Path) -> None:
 
     repository.patch_operation("push", "fourth")
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert next(patch for patch in patches if patch.name == "fourth").status == (
         PatchStatus.CURRENT
     )
@@ -749,11 +750,11 @@ def test_undo_stash_restore_conflict_reverts_stack_and_restores_index(tmp_path: 
     assert repository.stash_restore_conflict
     assert repository.stack_operation_pending
     assert repository.stack_operation_stash_reference is not None
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     repository.undo_stack_operation()
 
     assert not repository.stack_operation_pending
-    assert next(patch for patch in repository.load_stack() if patch.name == "patch").status == (
+    assert next(patch for patch in repository.stg.load_stack() if patch.name == "patch").status == (
         PatchStatus.UNAPPLIED
     )
     assert (tmp_path / "file.txt").read_text(encoding="utf-8") == "base\nuser\n"
@@ -785,13 +786,40 @@ def test_discover_rejects_non_repository(tmp_path: Path) -> None:
     shutil.which("git") is None or shutil.which("stg") is None,
     reason="Git and StGit are required for integration tests",
 )
+def test_current_patch_reads_only_latest_current_diff(tmp_path: Path) -> None:
+    environment = _git_environment()
+    _create_two_patch_stack(tmp_path, environment)
+    repository = StGitRepository.discover(tmp_path)
+    stg = repository.stg
+    with mock_patch.object(stg, "patch_details", wraps=stg.patch_details) as details:
+        current = repository.current_patch
+        assert current is not None and current.name == "second"
+        assert current.files[0].path == "other.txt"
+        details.assert_called_once_with("second")
+
+        details.reset_mock()
+        _run(tmp_path, environment, "stg", "pop")
+        current = repository.current_patch
+        assert current is not None and current.name == "first"
+        details.assert_called_once_with("first")
+
+        details.reset_mock()
+        _run(tmp_path, environment, "stg", "pop")
+        assert repository.current_patch is None
+        details.assert_not_called()
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or shutil.which("stg") is None,
+    reason="Git and StGit are required for integration tests",
+)
 def test_load_stack_reads_applied_and_unapplied_patches(tmp_path: Path) -> None:
     environment = _git_environment()
     _create_two_patch_stack(tmp_path, environment)
     _run(tmp_path, environment, "stg", "pop")
 
     repository = StGitRepository.discover(tmp_path)
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
 
     assert repository.branch == "feature/read-browser"
     assert [patch.name for patch in patches] == ["first", "second"]
@@ -816,12 +844,12 @@ def test_create_patch_uses_edited_saved_template_and_creates_empty_top_patch(
     _create_two_patch_stack(tmp_path, environment)
     repository = StGitRepository.discover(tmp_path)
 
-    template = repository.new_patch_template()
+    template = repository.stg.new_patch_template()
     assert "Patch:" in template
     edited_message = template.replace("Patch: ", "Patch: dialog-created", 1)
-    repository.create_patch(edited_message)
+    repository.stg.create_patch(edited_message)
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert [patch.name for patch in patches] == ["first", "second", "dialog-created"]
     assert patches[-1].status == PatchStatus.CURRENT
     assert patches[-1].files == ()
@@ -839,13 +867,13 @@ def test_edit_older_patch_uses_template_and_preserves_its_diff(
     _create_two_patch_stack(tmp_path, environment)
     repository = StGitRepository.discover(tmp_path)
 
-    template = repository.edit_patch_template("first")
+    template = repository.stg.edit_patch_template("first")
     name_field = "Patch: " if auto_name else "Patch: first-edited"
     edited_message = template.replace("Patch:  first", name_field, 1)
     edited_message = edited_message.replace("First patch", "Updated patch subject", 1)
-    repository.edit_patch("first", edited_message)
+    repository.stg.edit_patch("first", edited_message)
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     expected_name = "updated-patch-subject" if auto_name else "first-edited"
     assert [patch.name for patch in patches] == [expected_name, "second"]
     assert patches[0].description == "Updated patch subject"
@@ -873,8 +901,8 @@ def test_load_staged_and_unstaged_changes_separately(tmp_path: Path) -> None:
     (tmp_path / "new file.txt").write_text("untracked content\n", encoding="utf-8")
 
     repository = StGitRepository.discover(tmp_path)
-    staged = repository.load_staged_changes()
-    unstaged = repository.load_unstaged_changes()
+    staged = repository.git.load_staged_changes()
+    unstaged = repository.git.load_unstaged_changes()
 
     assert [file.path for file in staged] == ["base.txt"]
     assert [file.path for file in unstaged] == ["base.txt", "new file.txt"]
@@ -914,7 +942,7 @@ def test_refresh_staged_file_moves_only_selected_file_into_current_patch(
 
     repository.refresh_staged_files_to_current_patch(("other.txt",))
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     current_patch = next(patch for patch in patches if patch.status == PatchStatus.CURRENT)
     assert current_patch.name == "second"
     assert "+selected staged" in current_patch.diff_text
@@ -942,7 +970,7 @@ def test_refresh_staged_file_into_empty_current_patch(tmp_path: Path) -> None:
 
     repository.refresh_staged_files_to_current_patch(("dummy-file",))
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert patches[-2].name == "empty-first"
     assert patches[-2].files == ()
     assert patches[-1].name == "empty-second"
@@ -963,7 +991,7 @@ def test_refresh_staged_rename_moves_both_paths_into_current_patch(tmp_path: Pat
     repository.refresh_staged_files_to_current_patch(("renamed.txt",))
 
     current_patch = next(
-        patch for patch in repository.load_stack() if patch.status == PatchStatus.CURRENT
+        patch for patch in repository.stg.load_stack() if patch.status == PatchStatus.CURRENT
     )
     assert {(file.path, file.status) for file in current_patch.files} == {
         ("other.txt", FileStatus.DELETED),
@@ -996,7 +1024,7 @@ def test_spill_current_patch_file_preserves_other_staged_and_same_file_unstaged_
 
     repository.spill_current_patch_files(("other.txt",))
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     current_patch = next(patch for patch in patches if patch.status == PatchStatus.CURRENT)
     assert current_patch.name == "second"
     assert not current_patch.files
@@ -1029,7 +1057,7 @@ def test_spill_current_patch_file_rejects_staged_changes_on_selected_path(
         repository.spill_current_patch_files(("other.txt",))
 
     current_patch = next(
-        patch for patch in repository.load_stack() if patch.status == PatchStatus.CURRENT
+        patch for patch in repository.stg.load_stack() if patch.status == PatchStatus.CURRENT
     )
     assert "+current layer" in current_patch.diff_text
     assert "+staged selected" in _run(tmp_path, environment, "git", "diff", "--cached")
@@ -1065,7 +1093,7 @@ def test_move_file_to_newer_patch_reapplies_the_stack_and_preserves_local_change
     )
 
     assert (result, target) == (PatchChangeMoveResult.MOVED, "second")
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert [patch.name for patch in patches] == ["first", "second", "third", "fourth"]
     assert not patches[0].files
     assert "+first layer" in patches[1].diff_text
@@ -1109,7 +1137,7 @@ def test_move_added_file_between_patches(tmp_path: Path, toward_newer: bool, bin
         target,
     )
 
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert path not in [file.path for file in patches[source].files]
     assert path in [file.path for file in patches[target].files]
     assert (tmp_path / path).read_bytes() == content
@@ -1134,7 +1162,7 @@ def test_move_file_from_newer_to_older_patch(tmp_path: Path) -> None:
         toward_newer=False,
     )
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert (result, target) == (PatchChangeMoveResult.MOVED, "first")
     assert "+current layer" in patches[0].diff_text
     assert not patches[1].files
@@ -1157,7 +1185,7 @@ def test_move_file_to_older_patch_restores_patches_above_source(tmp_path: Path) 
         toward_newer=False,
     )
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert (result, target) == (PatchChangeMoveResult.MOVED, "second")
     assert [patch.name for patch in patches] == ["first", "second", "third", "fourth"]
     assert "+third layer" in patches[1].diff_text
@@ -1189,14 +1217,14 @@ def test_move_binary_file_between_adjacent_patches(tmp_path: Path) -> None:
     _run(tmp_path, environment, "stg", "new", "-m", "Second patch", "second")
     repository = StGitRepository(tmp_path)
 
-    assert repository.load_stack()[0].files[0].status == FileStatus.BINARY
+    assert repository.stg.load_stack()[0].files[0].status == FileStatus.BINARY
     result, target = repository.move_patch_change(
         "first",
         binary_name,
         toward_newer=True,
     )
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert (result, target) == (PatchChangeMoveResult.MOVED, "second")
     assert not patches[0].files
     assert patches[1].files[0].status == FileStatus.BINARY
@@ -1234,7 +1262,7 @@ def test_move_one_hunk_from_older_to_newer_patch(tmp_path: Path) -> None:
     environment = _git_environment()
     _create_hunk_transfer_stack(tmp_path, environment)
     repository = StGitRepository(tmp_path)
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     first_hunk = patches[0].files[0].hunks[0].diff_text
 
     result, target = repository.move_patch_change(
@@ -1244,7 +1272,7 @@ def test_move_one_hunk_from_older_to_newer_patch(tmp_path: Path) -> None:
         hunk_diff=first_hunk,
     )
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert (result, target) == (PatchChangeMoveResult.MOVED, "second")
     assert "+first patch early" not in patches[0].diff_text
     assert "+first patch late" in patches[0].diff_text
@@ -1264,7 +1292,7 @@ def test_move_one_hunk_from_newer_to_older_patch(tmp_path: Path) -> None:
     environment = _git_environment()
     _create_hunk_transfer_stack(tmp_path, environment)
     repository = StGitRepository(tmp_path)
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     selected_hunk = patches[1].files[0].hunks[0].diff_text
 
     result, target = repository.move_patch_change(
@@ -1274,7 +1302,7 @@ def test_move_one_hunk_from_newer_to_older_patch(tmp_path: Path) -> None:
         hunk_diff=selected_hunk,
     )
 
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert (result, target) == (PatchChangeMoveResult.MOVED, "first")
     assert "+first patch early" in patches[0].diff_text
     assert "+first patch late" in patches[0].diff_text
@@ -1382,11 +1410,11 @@ def test_undo_conflicted_multi_step_patch_change_move_restores_stash(
     with pytest.raises(CommandError, match="Injected merge conflict"):
         repository.move_patch_change("first", "base.txt", toward_newer=True)
 
-    assert repository.has_conflicts()
+    assert repository.git.has_conflicts()
     assert repository.stack_operation_pending
     repository.undo_stack_operation()
 
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert not repository.stack_operation_pending
     assert _run(tmp_path, environment, "stg", "series", "--all") == original_series
     assert (tmp_path / "local-untracked.txt").read_text(encoding="utf-8") == "preserved\n"
@@ -1515,7 +1543,7 @@ def test_staged_worktree_hunk_can_refresh_an_earlier_patch(tmp_path: Path) -> No
         "Assign selected hunk",
     )
 
-    patches = StGitRepository.discover(tmp_path).load_stack()
+    patches = StGitRepository.discover(tmp_path).stg.load_stack()
     earlier_patch = patches[0]
     current_patch = patches[1]
 
@@ -1565,7 +1593,7 @@ def test_move_current_patch_hunk_preserves_other_changes(
     path.write_text(worktree)
     (git.root / "untracked.txt").write_text("untracked\n")
     index = git.index_tree()
-    source = repository.load_stack()[0].files if spill else repository.load_staged_changes()
+    source = repository.stg.load_stack()[0].files if spill else repository.git.load_staged_changes()
     file = next(file for file in source if file.path == path.name)
     assert len(file.hunks) == 2
     selected = file.hunks[hunk_index].diff_text
@@ -1605,16 +1633,16 @@ def test_current_patch_added_or_deleted_hunk_round_trip(
     repository.stg.refresh()
     original_head = git.git.rev_parse("HEAD^{tree}")
     index = git.index_tree()
-    file = next(file for file in repository.load_stack()[0].files if file.path == path.name)
+    file = next(file for file in repository.stg.load_stack()[0].files if file.path == path.name)
     repository.spill_current_patch_hunk(path.name, file.hunks[0].diff_text)
-    (staged,) = repository.load_staged_changes()
+    (staged,) = repository.git.load_staged_changes()
     assert staged.path == path.name
     assert git.index_tree() == index
     assert path.exists() == addition
     repository.refresh_staged_hunk_to_current_patch(path.name, staged.hunks[0].diff_text)
     assert git.git.rev_parse("HEAD^{tree}") == original_head
     assert git.index_tree() == index
-    assert repository.load_staged_changes() == ()
+    assert repository.git.load_staged_changes() == ()
     assert path.exists() == addition
 
 
@@ -1629,7 +1657,7 @@ def test_hunk_move_failure_restores_index(
     git.stage_files((path.name,))
     if spill:
         repository.stg.refresh()
-    source = repository.load_stack()[0].files if spill else repository.load_staged_changes()
+    source = repository.stg.load_stack()[0].files if spill else repository.git.load_staged_changes()
     file = next(file for file in source if file.path == path.name)
     index = git.index_tree()
     head = git.head_commit()
@@ -1707,7 +1735,7 @@ def test_refresh_selected_staged_lines_preserves_other_changes(
     worktree = staged.replace("line 50\n", "unstaged\n")
     path.write_text(worktree)
     index = git.index_tree()
-    file = next(file for file in repository.load_staged_changes() if file.path == path.name)
+    file = next(file for file in repository.git.load_staged_changes() if file.path == path.name)
     first = f"+first {target}" if part == "addition" else f"-line {target}"
     last = f"+first {target}" if part == "replacement" else first
     hunk = next(hunk for hunk in file.hunks if first in hunk.diff_text.splitlines())
@@ -1732,7 +1760,7 @@ def test_refresh_selected_lines_in_added_file(hunk_repository: StGitRepository) 
     git.stage_files((path.name,))
     index = git.index_tree()
     path.write_text("one\ntwo\nthree\nunstaged\n")
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+two")
     repository.refresh_staged_lines_to_current_patch(
@@ -1750,7 +1778,7 @@ def test_refresh_selected_lines_restores_index_on_failure(
     path = repository.root / "text.txt"
     path.write_text(path.read_text().replace("line 10\n", "changed\n"))
     repository.git.stage_files((path.name,))
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+changed")
     selection = HunkLineSelection(file.path, hunk.diff_text, row, row)
@@ -1777,7 +1805,7 @@ def test_refresh_selected_lines_in_deleted_file(hunk_repository: StGitRepository
     path.unlink()
     git.stage_files((path.name,))
     index = git.index_tree()
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("-line 10")
     repository.refresh_staged_lines_to_current_patch(
@@ -1798,7 +1826,7 @@ def test_refresh_selected_lines_without_final_newline(hunk_repository: StGitRepo
     path.write_text("after")
     git.stage_files((path.name,))
     index = git.index_tree()
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+after")
     repository.refresh_staged_lines_to_current_patch(
@@ -1819,7 +1847,7 @@ def test_refresh_selected_lines_rejects_missing_patch_or_stale_selection(
     base = path.read_text()
     path.write_text(base.replace("line 10\n", "changed\n"))
     git.stage_files((path.name,))
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+changed")
     selection = HunkLineSelection(file.path, hunk.diff_text, row, row)
@@ -1849,7 +1877,7 @@ def test_refresh_selected_lines_keeps_rename_staged(hunk_repository: StGitReposi
     path.write_text(base.replace("line 10\n", "changed\n"))
     git.stage_files((old.name, path.name))
     index = git.index_tree()
-    (file,) = repository.load_staged_changes()
+    (file,) = repository.git.load_staged_changes()
     assert file.status == FileStatus.RENAMED
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -1860,7 +1888,7 @@ def test_refresh_selected_lines_keeps_rename_staged(hunk_repository: StGitReposi
     assert git.git.run("git", "show", "HEAD:text.txt") == path.read_text()
     assert git.index_tree() == index
     assert not old.exists()
-    (remaining,) = repository.load_staged_changes()
+    (remaining,) = repository.git.load_staged_changes()
     assert remaining.status == FileStatus.RENAMED and not remaining.hunks
 
 
@@ -1886,7 +1914,7 @@ def test_move_current_patch_selected_lines_to_staged_preserves_local_changes(
     worktree = staged.replace("line 50\n", "unstaged 50\n")
     path.write_text(worktree)
     index = git.index_tree()
-    file = next(file for file in repository.load_stack()[0].files if file.path == path.name)
+    file = next(file for file in repository.stg.load_stack()[0].files if file.path == path.name)
     first = f"+first {target}" if part == "addition" else f"-line {target}"
     last = f"+first {target}" if part == "replacement" else first
     hunk = next(hunk for hunk in file.hunks if first in hunk.diff_text.splitlines())
@@ -1901,7 +1929,7 @@ def test_move_current_patch_selected_lines_to_staged_preserves_local_changes(
     assert git.index_tree() == index
     assert path.read_text() == worktree
     assert (repository.root / "other.txt").read_text() == "staged other\n"
-    (unstaged,) = repository.load_unstaged_changes()
+    (unstaged,) = repository.git.load_unstaged_changes()
     assert "+unstaged 50" in unstaged.diff_text
     assert f"first {target}" not in unstaged.diff_text
 
@@ -1922,7 +1950,7 @@ def test_move_added_or_deleted_patch_lines_to_staged(
     git.stage_files((path.name,))
     repository.stg.refresh()
     index = git.index_tree()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
     first = 1 if all_lines else rows.index("+two" if addition else "-line 10")
@@ -1938,8 +1966,8 @@ def test_move_added_or_deleted_patch_lines_to_staged(
         )
         assert git.git.run("git", "show", f"HEAD:{path.name}") == expected
     assert git.index_tree() == index
-    assert repository.load_staged_changes()
-    assert repository.load_unstaged_changes() == ()
+    assert repository.git.load_staged_changes()
+    assert repository.git.load_unstaged_changes() == ()
     assert path.exists() == addition
 
 
@@ -1957,7 +1985,7 @@ def test_move_patch_lines_to_staged_restores_index_after_refresh_failure(
     index = git.index_tree()
     head = git.head_commit()
     worktree = path.read_bytes()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+patched")
 
@@ -1989,7 +2017,7 @@ def test_move_patch_lines_to_staged_preserves_overlapping_staged_edits(
     worktree = path.read_text().replace("line 50\n", "unstaged\n")
     path.write_text(worktree)
     index = git.index_tree()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+patched")
     repository.move_current_patch_lines_to_staged(
@@ -1998,7 +2026,7 @@ def test_move_patch_lines_to_staged_preserves_overlapping_staged_edits(
     assert git.git.run("git", "show", "HEAD:text.txt") == base.replace("line 10\n", "")
     assert git.index_tree() == index
     assert path.read_text() == worktree
-    assert "+staged edit" in repository.load_staged_changes()[0].diff_text
+    assert "+staged edit" in repository.git.load_staged_changes()[0].diff_text
 
 
 def test_move_patch_lines_to_staged_keeps_rename_in_current_patch(
@@ -2014,7 +2042,7 @@ def test_move_patch_lines_to_staged_keeps_rename_in_current_patch(
     git.stage_files((old.name, path.name))
     repository.stg.refresh()
     index = git.index_tree()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     assert file.status == FileStatus.RENAMED
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -2024,7 +2052,7 @@ def test_move_patch_lines_to_staged_keeps_rename_in_current_patch(
     assert git.git.run("git", "show", "HEAD:renamed.txt") == base
     assert git.index_tree() == index
     assert not old.exists()
-    (current_file,) = repository.load_stack()[0].files
+    (current_file,) = repository.stg.load_stack()[0].files
     assert current_file.status == FileStatus.RENAMED and not current_file.hunks
 
 
@@ -2039,7 +2067,7 @@ def test_move_patch_lines_to_staged_without_final_newline(
     git.stage_files((path.name,))
     repository.stg.refresh()
     index = git.index_tree()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+patched" if addition else "-other")
     repository.move_current_patch_lines_to_staged(
@@ -2060,7 +2088,7 @@ def test_move_patch_lines_to_staged_rejects_stale_selection(
     path.write_text(base.replace("line 10\n", "patched\n"))
     git.stage_files((path.name,))
     repository.stg.refresh()
-    (file,) = repository.load_stack()[0].files
+    (file,) = repository.stg.load_stack()[0].files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+patched")
     selection = HunkLineSelection(file.path, hunk.diff_text, row, row)
@@ -2120,7 +2148,7 @@ def test_move_selected_lines_between_patches_preserves_combined_tree_and_local_c
     worktree = path.read_text().replace("line 50\n", "local unstaged\n")
     path.write_text(worktree)
     (repository.root / "untracked.txt").write_text("untracked\n")
-    patch = next(patch for patch in repository.load_stack() if patch.name == source)
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == source)
     (file,) = patch.files
     first = f"+first {target_line}" if part == "addition" else f"-line {target_line}"
     last = f"+first {target_line}" if part == "replacement" else first
@@ -2141,7 +2169,7 @@ def test_move_selected_lines_between_patches_preserves_combined_tree_and_local_c
     assert git.git.run("git", "show", f"{target_commit}:text.txt") == (
         full if toward_newer else base.replace(old, added)
     )
-    patches = repository.load_stack()
+    patches = repository.stg.load_stack()
     assert [patch.name for patch in patches] == ["current", "second", "third", "fourth"]
     source_patch = next(patch for patch in patches if patch.name == source)
     target_patch = next(patch for patch in patches if patch.name == target)
@@ -2178,7 +2206,7 @@ def test_move_added_or_deleted_selected_lines_between_patches(
     if toward_newer:
         repository.commands.run("stg", "new", "-m", "Second", "second")
     source, target = ("current", "second") if toward_newer else ("second", "current")
-    patch = next(patch for patch in repository.load_stack() if patch.name == source)
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == source)
     (file,) = patch.files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+two" if addition else "-line 10")
@@ -2206,7 +2234,7 @@ def test_move_added_or_deleted_selected_lines_between_patches(
     assert path.exists() == addition
     if addition:
         assert path.read_text() == original and path.stat().st_mode & 0o111
-    assert repository.load_staged_changes() == repository.load_unstaged_changes() == ()
+    assert repository.git.load_staged_changes() == repository.git.load_unstaged_changes() == ()
 
 
 @pytest.mark.parametrize("toward_newer", [False, True])
@@ -2227,7 +2255,7 @@ def test_move_selected_patch_lines_keeps_rename_in_source(
     if toward_newer:
         repository.commands.run("stg", "new", "-m", "Second", "second")
     source, target = ("current", "second") if toward_newer else ("second", "current")
-    patch = next(patch for patch in repository.load_stack() if patch.name == source)
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == source)
     (file,) = patch.files
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -2239,10 +2267,10 @@ def test_move_selected_patch_lines_keeps_rename_in_source(
         PatchChangeMoveResult.MOVED,
         target,
     )
-    source_patch = next(patch for patch in repository.load_stack() if patch.name == source)
+    source_patch = next(patch for patch in repository.stg.load_stack() if patch.name == source)
     assert source_patch.files[0].status == FileStatus.RENAMED
     assert not source_patch.files[0].hunks
-    target_patch = next(patch for patch in repository.load_stack() if patch.name == target)
+    target_patch = next(patch for patch in repository.stg.load_stack() if patch.name == target)
     assert any("+changed" in file.diff_text for file in target_patch.files)
     assert git.git.rev_parse("HEAD^{tree}") == tree
     assert not old.exists() and path.read_text() == base.replace("line 10\n", "changed\n")
@@ -2262,7 +2290,7 @@ def test_failed_partial_line_transfer_restores_stack_and_local_changes(
     path.write_text(worktree)
     (repository.root / "untracked.txt").write_text("untracked\n")
     index = git.index_tree()
-    before = repository.load_stack()
+    before = repository.stg.load_stack()
     patch = next(patch for patch in before if patch.name == source)
     (file,) = patch.files
     hunk = file.hunks[0]
@@ -2290,7 +2318,7 @@ def test_failed_partial_line_transfer_restores_stack_and_local_changes(
         repository.move_patch_lines(
             source, HunkLineSelection(file.path, hunk.diff_text, row, row), toward_newer=False
         )
-    assert repository.load_stack() == before
+    assert repository.stg.load_stack() == before
     assert git.index_tree() == index
     assert path.read_text() == worktree
     assert (repository.root / "untracked.txt").read_text() == "untracked\n"
@@ -2308,7 +2336,7 @@ def test_patch_line_transfer_respects_stack_boundaries(
         repository.patch_operation("pop", "fourth")
     if case == "hidden":
         repository.patch_operation("hide", "fourth")
-    before = repository.load_stack()
+    before = repository.stg.load_stack()
     index = repository.git.index_tree()
     name = "current" if case == "edge" else "third" if case == "boundary" else "fourth"
     expected = {
@@ -2320,7 +2348,7 @@ def test_patch_line_transfer_respects_stack_boundaries(
     assert repository.move_patch_lines(
         name, HunkLineSelection("text.txt", "", 0, 0), toward_newer=case != "edge"
     ) == (expected, None)
-    assert repository.load_stack() == before
+    assert repository.stg.load_stack() == before
     assert repository.git.index_tree() == index
 
 
@@ -2343,7 +2371,7 @@ def test_move_patch_lines_between_patches_without_final_newline(
     if toward_newer:
         repository.commands.run("stg", "new", "-m", "Target", "target")
     target = "target" if toward_newer else "current"
-    patch = next(patch for patch in repository.load_stack() if patch.name == "source")
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == "source")
     (file,) = patch.files
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+after" if addition else "-before")
@@ -2363,7 +2391,7 @@ def test_move_patch_lines_between_patches_without_final_newline(
     )
     assert git.git.rev_parse("HEAD^{tree}") == tree
     assert path.read_text() == "after"
-    assert repository.load_staged_changes() == repository.load_unstaged_changes() == ()
+    assert repository.git.load_staged_changes() == repository.git.load_unstaged_changes() == ()
 
 
 @pytest.mark.parametrize("status", ["current", "applied", "unapplied", "hidden"])
@@ -2389,7 +2417,7 @@ def test_discard_patch_selected_lines(
         if status == "hidden":
             stg_commands.hide("current")
     series = repository.stg.series()
-    patch = next(patch for patch in repository.load_stack() if patch.name == "current")
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == "current")
     file = next(file for file in patch.files if file.path == "text.txt")
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -2414,7 +2442,7 @@ def test_discard_patch_selected_lines(
     assert "+staged" in git_commands.diff(cached=True)
     assert "+unstaged" in git_commands.diff()
     assert (repository.root / "untracked").read_text() == "keep me\n"
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     if status in ("current", "applied"):
         assert path.read_text() == expected.replace("line 40\n", "staged\n").replace(
             "line 90\n", "unstaged\n"
@@ -2430,7 +2458,7 @@ def test_discard_staged_selected_lines(hunk_repository: StGitRepository, part: s
     path.write_text(staged)
     repository.git.stage_files((path.name,))
     path.write_text(staged.replace("line 90\n", "unstaged\n"))
-    file = repository.load_staged_changes()[0]
+    file = repository.git.load_staged_changes()[0]
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
     first = rows.index("+changed" if part == "addition" else "-line 10")
@@ -2452,7 +2480,7 @@ def test_discard_staged_lines_rejects_overlapping_worktree_edits(
     path = repository.root / "text.txt"
     path.write_text(path.read_text().replace("line 10\n", "staged\n"))
     repository.git.stage_files((path.name,))
-    file = repository.load_staged_changes()[0]
+    file = repository.git.load_staged_changes()[0]
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+staged")
     selection = HunkLineSelection(file.path, hunk.diff_text, row, row)
@@ -2473,7 +2501,7 @@ def test_discard_patch_lines_rolls_back_on_edit_failure(
     path = repository.root / "text.txt"
     path.write_text(path.read_text().replace("line 10\n", "changed\n"))
     stg_commands.refresh()
-    file = repository.load_stack()[0].files[0]
+    file = repository.stg.load_stack()[0].files[0]
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+changed")
     selection = HunkLineSelection(file.path, hunk.diff_text, row, row)
@@ -2500,7 +2528,7 @@ def test_discard_patch_lines_conflict_can_be_undone(hunk_repository: StGitReposi
     path = repository.root / "text.txt"
     path.write_text(path.read_text().replace("line 10\n", "changed\n"))
     stg_commands.refresh()
-    file = repository.load_stack()[0].files[0]
+    file = repository.stg.load_stack()[0].files[0]
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
     selection = HunkLineSelection(
@@ -2517,10 +2545,10 @@ def test_discard_patch_lines_conflict_can_be_undone(hunk_repository: StGitReposi
     before = path.read_bytes()
     with pytest.raises(RepositoryError):
         repository.discard_selected_lines(selection, patch_name="current")
-    assert repository.has_conflicts()
+    assert repository.git.has_conflicts()
     assert repository.stack_operation_pending
     repository.undo_stack_operation()
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert not repository.stack_operation_pending
     assert repository.git.head_commit() == head
     assert repository.git.index_tree() == index
@@ -2553,9 +2581,9 @@ def test_move_local_changes_to_arbitrary_patch(
     if source == "staged":
         repository.git.stage_files((path.name,))
     files = (
-        repository.load_staged_changes()
+        repository.git.load_staged_changes()
         if source == "staged"
-        else repository.load_unstaged_changes()
+        else repository.git.load_unstaged_changes()
     )
     file = next(file for file in files if file.path == path.name)
     hunk = file.hunks[0]
@@ -2589,7 +2617,7 @@ def test_move_local_changes_to_arbitrary_patch(
     staged = git_commands.diff(cached=True)
     assert ("+remaining" in staged) == (source == "staged" and scope != "files")
     assert "+changed" not in staged
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
 
 
 @pytest.mark.parametrize("target", ["staged", "unstaged"])
@@ -2616,7 +2644,7 @@ def test_move_patch_changes_to_working_area(
         if status == "hidden":
             stg_commands.hide("current")
     series = repository.stg.series()
-    patch = next(patch for patch in repository.load_stack() if patch.name == "current")
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == "current")
     file = patch.files[0]
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -2678,7 +2706,7 @@ def test_move_changes_between_nonadjacent_patches(
         commands.run("stg", "new", "-m", "Middle", "middle")
         commands.run("stg", "new", "-m", "Target", "target")
     target = "target" if toward_newer else "current"
-    patch = next(patch for patch in repository.load_stack() if patch.name == source)
+    patch = next(patch for patch in repository.stg.load_stack() if patch.name == source)
     file = patch.files[0]
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
@@ -2693,13 +2721,16 @@ def test_move_changes_between_nonadjacent_patches(
         else None,
     )
     before = path.read_bytes()
-    repository.move_to_target(selection, MoveTarget(patch_name=target))
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    stg = repository.stg
+    with mock_patch.object(stg, "patch_details", wraps=stg.patch_details) as details:
+        repository.move_to_target(selection, MoveTarget(patch_name=target))
+        details.assert_called_once_with(source)
+    patches = {patch.name: patch for patch in stg.load_stack()}
     assert "+changed" in patches[target].diff_text
     assert "+changed" not in patches[source].diff_text
     assert not patches["middle"].files
     assert path.read_bytes() == before
-    assert not repository.has_local_changes()
+    assert not repository.git.has_local_changes()
 
 
 @pytest.mark.parametrize("source_area", ["staged", "unstaged"])
@@ -2716,9 +2747,9 @@ def test_move_added_file_to_patch(
     if source_area == "staged":
         repository.git.stage_files((path.name,))
     files = (
-        repository.load_staged_changes()
+        repository.git.load_staged_changes()
         if source_area == "staged"
-        else repository.load_unstaged_changes()
+        else repository.git.load_unstaged_changes()
     )
     file = next(file for file in files if file.path == path.name)
     hunk = file.hunks[0]
@@ -2739,7 +2770,7 @@ def test_move_added_file_to_patch(
         assert path.read_text() == "one\nthree\n"
     else:
         assert not path.exists()
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
 
 
 @pytest.mark.parametrize("newer_target", [True, False])
@@ -2756,16 +2787,16 @@ def test_squash_into_named_target(hunk_repository: StGitRepository, newer_target
     stg_commands.refresh()
     source, target = ("current", "second") if newer_target else ("second", "current")
     before = git_commands.rev_parse("HEAD^{tree}")
-    template = repository.squash_message_template(source, target)
+    template = repository.stg.squash_message_template(source, target)
     assert "Second message" in template
     assert "current" in template.lower()
-    assert len(repository.load_stack()) == 3
+    assert len(repository.stg.load_stack()) == 3
     repository.move_to_target(
         ChangeSelection(MoveTarget(patch_name=source), (), whole_patch=True),
         MoveTarget(patch_name=target),
         message="Combined message\n\nDetails\n",
     )
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert source not in patches
     assert patches[target].description == "Combined message"
     assert {file.path for file in patches[target].files} == {"text.txt", "other.txt"}
@@ -2797,11 +2828,11 @@ def test_move_added_patch_file_to_working_area(
         MoveTarget(change_area=target),
     )
     assert path.read_bytes() == content
-    assert not repository.load_stack()[0].files
-    assert (path.name in {file.path for file in repository.load_staged_changes()}) == (
+    assert not repository.stg.load_stack()[0].files
+    assert (path.name in {file.path for file in repository.git.load_staged_changes()}) == (
         target == "staged"
     )
-    assert (path.name in {file.path for file in repository.load_unstaged_changes()}) == (
+    assert (path.name in {file.path for file in repository.git.load_unstaged_changes()}) == (
         target == "unstaged"
     )
 
@@ -2820,11 +2851,11 @@ def test_move_untracked_binary_to_patch(
         ChangeSelection(MoveTarget(change_area="unstaged"), (path.name,)),
         MoveTarget(patch_name="current"),
     )
-    assert repository.load_stack()[0].files[0].path == path.name
+    assert repository.stg.load_stack()[0].files[0].path == path.name
     assert path.exists() == target_applied
     if path.exists():
         assert path.read_bytes() == content
-    assert not repository.has_local_changes()
+    assert not repository.git.has_local_changes()
 
 
 @pytest.mark.parametrize("source_hidden", [False, True])
@@ -2840,13 +2871,13 @@ def test_squash_unapplied_patch_into_applied_target(
     commands.run("stg", "pop")
     if source_hidden:
         stg_commands.hide("source")
-    assert "Source" in repository.squash_message_template("source", "current")
+    assert "Source" in repository.stg.squash_message_template("source", "current")
     repository.move_to_target(
         ChangeSelection(MoveTarget(patch_name="source"), (), whole_patch=True),
         MoveTarget(patch_name="current"),
         message="Combined\n",
     )
-    (patch,) = repository.load_stack()
+    (patch,) = repository.stg.load_stack()
     assert patch.name == "current"
     assert "+source" in patch.diff_text
 
@@ -2866,9 +2897,9 @@ def test_move_working_changes_to_other_area(
         repository.git.stage_files((path.name,))
     before = path.read_bytes()
     files = (
-        repository.load_staged_changes()
+        repository.git.load_staged_changes()
         if source_area == "staged"
-        else repository.load_unstaged_changes()
+        else repository.git.load_unstaged_changes()
     )
     file = files[0]
     hunk = file.hunks[0]
@@ -2948,10 +2979,10 @@ def test_target_move_conflict_can_be_undone(hunk_repository: StGitRepository) ->
             ChangeSelection(MoveTarget(patch_name="current"), (path.name,)),
             MoveTarget(change_area="staged"),
         )
-    assert repository.has_conflicts()
+    assert repository.git.has_conflicts()
     assert repository.stack_operation_pending
     repository.undo_stack_operation()
-    assert not repository.has_conflicts()
+    assert not repository.git.has_conflicts()
     assert repository.git.head_commit() == head
     assert repository.git.index_tree() == index
     assert path.read_bytes() == before
@@ -2963,7 +2994,7 @@ def test_target_move_rejects_stale_lines_without_changing_stack(
     repository = hunk_repository
     path = repository.root / "text.txt"
     path.write_text(path.read_text().replace("line 10\n", "selected\n"))
-    file = repository.load_unstaged_changes()[0]
+    file = repository.git.load_unstaged_changes()[0]
     hunk = file.hunks[0]
     row = hunk.diff_text.splitlines().index("+selected")
     selection = ChangeSelection(
@@ -2978,7 +3009,7 @@ def test_target_move_rejects_stale_lines_without_changing_stack(
         repository.move_to_target(selection, MoveTarget(patch_name="current"))
     assert path.read_bytes() == before
     assert repository.git.index_tree() == index
-    assert not repository.load_stack()[0].files
+    assert not repository.stg.load_stack()[0].files
 
 
 @pytest.mark.parametrize("part", ["addition", "deletion", "replacement"])
@@ -3013,7 +3044,7 @@ def test_move_selected_lines_between_arbitrary_patches(
     if target_status == "newer" and source_status != "applied":
         stg_commands.push("target")
     series = repository.stg.series()
-    file = next(patch for patch in repository.load_stack() if patch.name == "source").files[0]
+    file = next(patch for patch in repository.stg.load_stack() if patch.name == "source").files[0]
     hunk = file.hunks[0]
     rows = hunk.diff_text.splitlines()
     first = rows.index("+first" if part == "addition" else "-line 10")
@@ -3029,7 +3060,7 @@ def test_move_selected_lines_between_arbitrary_patches(
         ),
         MoveTarget(patch_name=target),
     )
-    patches = {patch.name: patch for patch in repository.load_stack()}
+    patches = {patch.name: patch for patch in repository.stg.load_stack()}
     assert repository.stg.series() == series
     assert ("+first" in patches[target].diff_text) == (part != "deletion")
     assert ("-line 10" in patches[target].diff_text) == (part != "addition")
@@ -3040,7 +3071,7 @@ def test_move_selected_lines_between_arbitrary_patches(
     assert not patches["middle-above"].files
     if source_status == "applied" and target_status in ("older", "newer"):
         assert path.read_bytes() == before
-    assert not repository.has_local_changes()
+    assert not repository.git.has_local_changes()
 
 
 @pytest.mark.parametrize("hidden", [True, False])
@@ -3065,6 +3096,6 @@ def test_squash_two_unapplied_patches_combines_all_changes(
         MoveTarget(patch_name="second"),
         message="Combined\n",
     )
-    (patch,) = repository.load_stack()
+    (patch,) = repository.stg.load_stack()
     assert patch.name == "second"
     assert {file.path for file in patch.files} == {"text.txt", "other.txt"}

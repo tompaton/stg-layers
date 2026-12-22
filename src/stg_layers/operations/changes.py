@@ -79,7 +79,7 @@ class MoveTargetOperation(SelectionOperation):
             return
         async with self.app._handle_repository_conflict_error():
             template = await asyncio.to_thread(
-                self.app.repository.squash_message_template,
+                self.app.repository.stg.squash_message_template,
                 selection.source.patch_name or "",
                 target.patch_name,
             )
@@ -159,7 +159,7 @@ class DiscardChanges(SelectionOperation):
                     self.app.run_worker(self._discard_changes(source), exclusive=True)
 
             diffstat = await asyncio.to_thread(
-                self.app.repository.unstaged_diffstat,
+                self.app.repository.git.unstaged_diffstat,
                 source.paths,
                 hunk_diff=item.diff_text if item.is_hunk else None,
             )

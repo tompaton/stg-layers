@@ -83,7 +83,9 @@ class EditPatch(PatchOperation):
         patch_name = patch.name
         self.app._show_status(f"Preparing to edit patch {patch_name}...")
         async with self.app._handle_repository_conflict_error():
-            template = await asyncio.to_thread(self.app.repository.edit_patch_template, patch_name)
+            template = await asyncio.to_thread(
+                self.app.repository.stg.edit_patch_template, patch_name
+            )
 
             await self.app.push_screen(
                 PatchMessageDialog(template, submit_label="Update"),
@@ -101,7 +103,7 @@ class EditPatch(PatchOperation):
             return
         self.app._show_status(f"Updating patch {patch_name}...")
         async with self.app._handle_repository_conflict_error():
-            await asyncio.to_thread(self.app.repository.edit_patch, patch_name, message)
+            await asyncio.to_thread(self.app.repository.stg.edit_patch, patch_name, message)
             await self.app._load_stack()
 
 

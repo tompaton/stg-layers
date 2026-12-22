@@ -7,7 +7,7 @@ from stg_layers.errors import CommandError, RepositoryError
 
 
 class CommandRunner:
-    """Run commands in one repository, preserving stdout and failure details."""
+    """Run commands in subprocess, preserving stdout and failure details."""
 
     def __init__(self, root: Path) -> None:
         self.root = root

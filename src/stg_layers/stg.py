@@ -16,7 +16,7 @@ from stg_layers.git import (
     decode_git_path,
     parse_commit_details,
 )
-from stg_layers.models import Patch, PatchStatus
+from stg_layers.models import CommitDetails, Patch, PatchStatus
 from stg_layers.stg_commands import StgCommands
 
 _STATUS: Final[dict[str, PatchStatus]] = {
@@ -108,13 +108,16 @@ class StGit:
     def base_commit(self) -> str:
         return self.stg.base_commit()
 
+    def patch_details(self, name: str) -> CommitDetails:
+        output = self.stg.show(name, commit_format=COMMIT_SHOW_FORMAT)
+        return parse_commit_details(name, output)
+
+    def load_patch(self, name: str, status: PatchStatus, description: str) -> Patch:
+        details = self.patch_details(name)
+        return Patch(name, status, description, details.files, details.header)
+
     def load_stack(self) -> tuple[Patch, ...]:
-        patches = []
-        for name, status, description in self.series(descriptions=True):
-            output = self.stg.show(name, commit_format=COMMIT_SHOW_FORMAT)
-            details = parse_commit_details(name, output)
-            patches.append(Patch(name, status, description, details.files, details.header))
-        return tuple(patches)
+        return tuple(self.load_patch(*entry) for entry in self.series(descriptions=True))
 
     def push(self, name: str, *, set_tree: bool = False) -> str:
         with self._mutate():

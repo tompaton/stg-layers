@@ -43,7 +43,7 @@ def test_stage_follows_destination_or_advances_in_source(advance: bool) -> None:
 
     result = asyncio.run(moves.move(source, toward_newer=False))
 
-    repository.stage_files.assert_called_once_with(("a.py",))
+    repository.git.stage_files.assert_called_once_with(("a.py",))
     if advance:
         assert result == MoveResult(sibling, "Staged a.py.")
     else:

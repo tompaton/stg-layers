@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from stg_layers.errors import RepositoryError
 from stg_layers.git import extract_hunk_diff
-from stg_layers.models import ChangeArea, FileChange, FileStatus, Patch, PatchStatus
+from stg_layers.models import ChangeArea, FileChange, FileStatus, PatchStatus
 from stg_layers.partial_diff import HunkLineSelection, selected_lines_patch
 
 if TYPE_CHECKING:
@@ -64,12 +64,13 @@ class RepositoryChangeMover:
     def __init__(self, repository: StGitRepository) -> None:
         self.repository = repository
         self.git = repository.git
+        self.stg = repository.stg
 
     def move(self, selection: ChangeSelection, target: MoveTarget, message: str | None) -> None:
         self.repository._ensure_patch_stack_is_safe()
         if selection.source == target:
             raise RepositoryError("The source and destination are the same.")
-        patches = self._validate_targets(selection.source, target)
+        statuses = self._validate_targets(selection.source, target)
         if selection.whole_patch and target.patch_name:
             if message is None:
                 raise RepositoryError("A message is required for the squashed patch.")
@@ -95,8 +96,8 @@ class RepositoryChangeMover:
         def operation(stg: StGit) -> None:
             self._transfer(stg, selection.source, target, diffs)
 
-        source_applied = self._is_applied(patches, selection.source)
-        target_applied = self._is_applied(patches, target)
+        source_applied = self._is_applied(statuses, selection.source)
+        target_applied = self._is_applied(statuses, target)
 
         def transform(stash: str | None) -> str:
             return self._local_changes(
@@ -110,16 +111,16 @@ class RepositoryChangeMover:
             else None,
         )
 
-    def _validate_targets(self, source: MoveTarget, target: MoveTarget) -> dict[str, Patch]:
-        patches = {patch.name: patch for patch in self.repository.load_stack()}
+    def _validate_targets(self, source: MoveTarget, target: MoveTarget) -> dict[str, PatchStatus]:
+        statuses = {name: status for name, status, _ in self.stg.series()}
         for location in (source, target):
-            if location.patch_name is not None and location.patch_name not in patches:
+            if location.patch_name is not None and location.patch_name not in statuses:
                 raise RepositoryError(f"Patch {location.patch_name!r} is no longer present.")
-        return patches
+        return statuses
 
     @staticmethod
-    def _is_applied(patches: dict[str, Patch], location: MoveTarget) -> bool:
-        return location.patch_name is not None and patches[location.patch_name].status in (
+    def _is_applied(statuses: dict[str, PatchStatus], location: MoveTarget) -> bool:
+        return location.patch_name is not None and statuses[location.patch_name] in (
             PatchStatus.APPLIED,
             PatchStatus.CURRENT,
         )
@@ -127,10 +128,7 @@ class RepositoryChangeMover:
     def _selected_diffs(self, selection: ChangeSelection) -> tuple[_SelectedDiff, ...]:
         source = selection.source
         if source.patch_name:
-            patch = next(
-                patch for patch in self.repository.load_stack() if patch.name == source.patch_name
-            )
-            files = patch.files
+            files = self.stg.patch_details(source.patch_name).files
         else:
             files = (
                 self.git.load_staged_changes()
@@ -161,7 +159,7 @@ class RepositoryChangeMover:
         if selection.hunk_diff:
             diff = extract_hunk_diff(file, selection.hunk_diff)
         elif selection.source.patch_name:
-            diff = self.repository.stg.file_diff(selection.source.patch_name, path)
+            diff = self.stg.file_diff(selection.source.patch_name, path)
         else:
             diff = self.git.local_file_diff(file, staged=selection.source.change_area == "staged")
         return _SelectedDiff(path, diff, diff)
