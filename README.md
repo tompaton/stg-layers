@@ -83,13 +83,17 @@ it detects repository changes.
 | After Backslash | Action |
 | --- | --- |
 | **r** | Refresh repository state. |
-| **n** | Open the new-patch message editor. **Create** adds an empty patch on top of the applied stack. |
+| **n** | Edit the new patch message and choose which changes to include. |
 | **c** | Run `stg clean` to remove empty patches. |
 | **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
 | **/** | Open [Search](#search) in the originating pane. |
 | **t** | Hide or show the tree. |
 | **v** | Open [View Settings](#view-settings). |
 | **q** | Quit. |
+
+The new patch editor includes staged changes by default when available.
+Unstaged changes are selected by default only when there are no staged changes.
+Leave both unchecked to create an empty patch.
 
 ### Selection menu
 

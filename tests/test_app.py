@@ -71,6 +71,10 @@ async def set_display_order(pilot: Pilot[None], *, newest_first: bool = False) -
 
 
 class FixtureRepository:
+    @property
+    def current_patch(self) -> Patch | None:
+        return self.load_stack()[0]
+
     root = Path("/tmp/stg-layers-test")
     remote_url: str | None = "https://example.com/stg-layers.git"
     branch: str | None = "feature/read-browser"
@@ -2524,6 +2528,31 @@ def test_conflicting_commit_offers_undo() -> None:
     asyncio.run(run_app())
 
 
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("unstaged", [False, True])
+def test_create_patch_dialog_defaults(staged: bool, unstaged: bool) -> None:
+    async def run_app() -> None:
+        fixture = FixtureRepository()
+        repository = MutableFixtureRepository(
+            staged=fixture.load_staged_changes() if staged else (),
+            unstaged=fixture.load_unstaged_changes() if unstaged else (),
+        )
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            message = app.screen.query_one("#patch-message", TextArea)
+            assert message.has_focus and message.cursor_location == (4, 0)
+            index = app.screen.query_one("#include-staged", Checkbox)
+            worktree = app.screen.query_one("#include-unstaged", Checkbox)
+            assert (index.disabled, index.value) == (not staged, staged)
+            assert (worktree.disabled, worktree.value) == (not unstaged, unstaged and not staged)
+            await pilot.press("escape")
+            assert not repository.created_messages
+
+    asyncio.run(run_app())
+
+
 def test_create_patch_dialog_passes_edited_template_to_repository() -> None:
     async def run_app() -> None:
         repository = FixtureRepository()
@@ -4968,6 +4997,39 @@ def line_repository(tmp_path: Path) -> StGitRepository:
     )
     (tmp_path / "other.txt").write_text("other changed\n")
     return StGitRepository.discover(tmp_path)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("unstaged", [False, True])
+def test_create_patch_includes_selected_changes(
+    line_repository: StGitRepository, staged: bool, unstaged: bool
+) -> None:
+    repository = line_repository
+    repository.git.stage_files(("other.txt",))
+
+    (repository.root / "new.txt").write_text("new file\n")
+
+    async def run_app() -> None:
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("n")
+            await pilot.press(*"Example")
+            if not staged:
+                await pilot.click("#include-staged")
+            if unstaged:
+                await pilot.click("#include-unstaged")
+            await pilot.click("#create-patch")
+            await app.workers.wait_for_complete()
+            patch = repository.current_patch
+            assert patch is not None and patch.description == "Example"
+            assert {file.path for file in patch.files} == ({"other.txt"} if staged else set()) | (
+                {"src/tracked.txt", "new.txt"} if unstaged else set()
+            )
+            assert bool(repository.git.load_staged_changes()) == (not staged)
+            assert bool(repository.git.load_unstaged_changes()) == (not unstaged)
+
+    asyncio.run(run_app())
 
 
 def test_repository_history_starts_at_the_stack_base(line_repository: StGitRepository) -> None:

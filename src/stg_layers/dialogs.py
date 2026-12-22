@@ -169,11 +169,13 @@ class PatchMessageDialog(ModalScreen[str | None]):
         super().__init__()
         self.message = message
         self.submit_label = submit_label
+        self.options: tuple[Checkbox, ...] = ()
 
     def compose(self) -> ComposeResult:
         with Vertical(id="patch-dialog"):
             yield Static(f"Edit the patch message, then select {self.submit_label}.")
             yield TextArea(self.message, id="patch-message", soft_wrap=True)
+            yield from self.options
             with Horizontal(id="patch-dialog-actions"):
                 yield Button("Cancel", id="cancel-patch")
                 yield Button(self.submit_label, id="create-patch", variant="primary")
@@ -191,6 +193,24 @@ class PatchMessageDialog(ModalScreen[str | None]):
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+
+class NewPatchDialog(PatchMessageDialog):
+    def __init__(self, message: str, *, staged: bool, unstaged: bool) -> None:
+        super().__init__(message)
+        self.staged = Checkbox(
+            "Include staged changes", value=staged, disabled=not staged, id="include-staged"
+        )
+        self.unstaged = Checkbox(
+            "Include unstaged changes",
+            value=unstaged and not staged,
+            disabled=not unstaged,
+            id="include-unstaged",
+        )
+        self.options = (self.staged, self.unstaged)
+
+    def on_mount(self) -> None:
+        self.query_one("#patch-message", TextArea).move_cursor((4, 0))
 
 
 class DiffStatDialog(ModalScreen[None]):

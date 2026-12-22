@@ -5,7 +5,9 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-from stg_layers.dialogs import PatchMessageDialog, RebaseDialog, ViewSettingsDialog
+from stg_layers.change_moves import ChangeSelection, MoveTarget
+from stg_layers.dialogs import NewPatchDialog, RebaseDialog, ViewSettingsDialog
+from stg_layers.errors import RepositoryError
 from stg_layers.settings import ViewSettings
 
 from .base import WorkspaceOperation
@@ -47,20 +49,53 @@ class CreatePatch(WorkspaceOperation):
         async with self.app._handle_repository_conflict_error():
             template = await asyncio.to_thread(self.app.repository.stg.new_patch_template)
 
-            await self.app.push_screen(PatchMessageDialog(template), self._on_patch_message)
+            _, staged, unstaged = self.app._loaded_data or ((), (), ())
+            dialog = NewPatchDialog(template, staged=bool(staged), unstaged=bool(unstaged))
 
-    def _on_patch_message(self, message: str | None) -> None:
-        if message is None:
-            self.app._show_status("Patch creation cancelled.")
+            def on_message(message: str | None) -> None:
+                if message is None:
+                    self.app._show_status("Patch creation cancelled.")
+                    return
+                staged_paths = tuple(file.path for file in staged) if dialog.staged.value else ()
+                unstaged_paths = (
+                    tuple(file.path for file in unstaged) if dialog.unstaged.value else ()
+                )
+                self.app.run_worker(
+                    self._create(message, staged_paths, unstaged_paths), exclusive=True
+                )
+
+            await self.app.push_screen(dialog, on_message)
+
+    async def _create(
+        self, message: str, staged: tuple[str, ...], unstaged: tuple[str, ...]
+    ) -> None:
+        if not await self.app._ensure_repository_ready():
             return
-        self.app.run_worker(
-            _run_stack_operation(
-                self.app,
-                "Creating patch...",
-                partial(self.app.repository.stg.create_patch, message),
-            ),
-            exclusive=True,
-        )
+        self.app._show_status("Creating patch...")
+        repository = self.app.repository
+        async with self.app._handle_repository_conflict_error():
+            await asyncio.to_thread(repository.stg.create_patch, message)
+            try:
+                await asyncio.to_thread(self._include_changes, staged, unstaged)
+            except RepositoryError as error:
+                raise RepositoryError(
+                    f"Patch created, but could not move all changes: {error}"
+                ) from error
+            finally:
+                await self.app._load_stack()
+
+    def _include_changes(self, staged: tuple[str, ...], unstaged: tuple[str, ...]) -> None:
+        repository = self.app.repository
+        if staged:
+            repository.refresh_staged_files_to_current_patch(staged)
+        if unstaged:
+            current = repository.current_patch
+            if current is None:
+                raise RepositoryError("No current patch.")
+            repository.move_to_target(
+                ChangeSelection(MoveTarget(change_area="unstaged"), unstaged),
+                MoveTarget(patch_name=current.name),
+            )
 
 
 class CleanStack(WorkspaceOperation):
