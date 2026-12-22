@@ -353,7 +353,8 @@ class StgLayersApp(App[None]):
                 *patch_actions,
                 changes.StagePreview,
                 preview.ToggleFileView,
-                preview.MoveLines,
+                preview.MoveOlder,
+                preview.MoveNewer,
                 preview.DiscardLines,
                 preview.DiffStat,
             )
@@ -376,7 +377,7 @@ class StgLayersApp(App[None]):
 
         async def run_command(command: MenuCommand | None) -> None:
             self.screen.set_focus(focus)
-            if command is not None and command.enabled and command.execute is not None:
+            if command is not None and command.enabled:
                 await command.execute()
 
         self.push_screen(CommandMenu(title, commands), run_command)

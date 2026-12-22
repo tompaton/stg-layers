@@ -1,17 +1,15 @@
 """Preview navigation, statistics and selected-line operations."""
 
 import asyncio
-from functools import cached_property
 from typing import ClassVar
 
-from stg_layers.command_menu import MenuCommand
 from stg_layers.dialogs import DiffStatDialog, DiscardChangesDialog
 from stg_layers.models import TreeItem
 from stg_layers.mover import MoveController
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.tree_walker import selected_changes
 
-from .base import MenuEntry, PreviewOperation, SelectionOperation, commands, supports_lines
+from .base import PreviewOperation, SelectionOperation
 from .changes import move_change
 
 
@@ -48,9 +46,26 @@ class DiffStat(SelectionOperation):
 
 
 class LineOperation(PreviewOperation):
+    def is_enabled(self, item: TreeItem) -> bool:
+        return (
+            self.binding_item() == item
+            and self.can_apply(item)
+            and self.app.diff_view.has_selected_lines(item)
+        )
+
+    def check_binding(self) -> bool:
+        # Direct shortcuts explain invalid ranges. The menu greys them out.
+        item = self.binding_item()
+        return item is not None and self.is_applicable(item) and self.can_apply(item)
+
+    def can_apply(self, item: TreeItem) -> bool:
+        return True
+
+
+class MoveLineOperation(LineOperation):
     toward_newer: ClassVar[bool]
 
-    def is_enabled(self, item: TreeItem) -> bool:
+    def can_apply(self, item: TreeItem) -> bool:
         mover = MoveController(self.app.repository, self.app.patches)
         return mover.line_transfer_directions(item)[self.toward_newer]
 
@@ -58,8 +73,8 @@ class LineOperation(PreviewOperation):
         await move_change(self.app, item, toward_newer=self.toward_newer, lines_only=True)
 
 
-class MoveOlder(LineOperation):
-    key = "s"
+class MoveOlder(MoveLineOperation):
+    key = "o"
     toward_newer = False
 
     def label_for(self, item: TreeItem) -> str:
@@ -70,8 +85,8 @@ class MoveOlder(LineOperation):
         return "Move lines to older patch"
 
 
-class MoveNewer(LineOperation):
-    key = "d"
+class MoveNewer(MoveLineOperation):
+    key = "n"
     toward_newer = True
 
     def is_applicable(self, item: TreeItem) -> bool:
@@ -86,39 +101,8 @@ class MoveNewer(LineOperation):
         return "Move lines to newer patch"
 
 
-class MoveLines(MenuEntry[TreeItem]):
-    key, label = "l", "Move lines…"
-
-    def is_applicable(self, item: TreeItem) -> bool:
-        return supports_lines(item)
-
-    @cached_property
-    def children(self) -> tuple[MenuCommand, ...]:
-        item = self.app._shown_item
-        if item is None or not self.app.diff_view.has_selected_lines(item):
-            return ()
-        return commands((MoveOlder, MoveNewer), self.app, item)
-
-    def is_enabled(self, item: TreeItem) -> bool:
-        return any(child.enabled for child in self.children)
-
-    def command(self, item: TreeItem) -> MenuCommand:
-        return MenuCommand(
-            self.key, self.label, enabled=self.is_enabled(item), children=self.children
-        )
-
-
-class DiscardLines(PreviewOperation):
+class DiscardLines(LineOperation):
     key, label = "d", "Discard selected lines…"
-
-    def is_enabled(self, item: TreeItem) -> bool:
-        shown = self.binding_item()
-        return shown is not None and self.app.diff_view.has_selected_lines(shown)
-
-    def check_binding(self) -> bool:
-        # Let Delete explain invalid line ranges. The menu greys them out instead.
-        item = self.binding_item()
-        return item is not None and self.is_applicable(item)
 
     async def execute(self, item: TreeItem) -> None:
         if not (item.is_working_change or item.is_patch or item.is_patch_change):

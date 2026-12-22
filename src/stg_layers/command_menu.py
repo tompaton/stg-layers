@@ -15,9 +15,8 @@ from textual.widgets.option_list import Option
 class MenuCommand:
     key: str
     label: str
-    execute: Callable[[], Awaitable[None]] | None = None
+    execute: Callable[[], Awaitable[None]]
     enabled: bool = True
-    children: tuple["MenuCommand", ...] = ()
 
 
 class CommandMenu(ModalScreen[MenuCommand | None]):
@@ -45,7 +44,6 @@ class CommandMenu(ModalScreen[MenuCommand | None]):
         super().__init__()
         self.menu_title = title
         self.commands = commands
-        self._parents: list[tuple[str, tuple[MenuCommand, ...], int | None]] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="command-menu"):
@@ -78,33 +76,8 @@ class CommandMenu(ModalScreen[MenuCommand | None]):
 
     def _activate(self, index: int) -> None:
         command = self.commands[index]
-        if not command.enabled:
-            return
-        if not command.children:
+        if command.enabled:
             self.dismiss(command)
-            return
-        self._parents.append((self.menu_title, self.commands, index))
-        self._show_level(command.label, command.children)
-
-    def _show_level(
-        self, title: str, commands: tuple[MenuCommand, ...], highlighted: int | None = None
-    ) -> None:
-        self.menu_title = title
-        self.commands = commands
-        options = self.query_one(OptionList)
-        options.set_options(self._options())
-        options.highlighted = (
-            highlighted
-            if highlighted is not None
-            else next((index for index, command in enumerate(commands) if command.enabled), None)
-        )
-        self.query_one("#command-menu-title", Static).update(title)
-        self.query_one("#command-menu-help", Static).update(
-            "Esc Back" if self._parents else "Esc Close"
-        )
 
     def action_cancel(self) -> None:
-        if self._parents:
-            self._show_level(*self._parents.pop())
-        else:
-            self.dismiss(None)
+        self.dismiss(None)

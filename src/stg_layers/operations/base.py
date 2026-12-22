@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 @dataclass
-class MenuEntry[T](ABC):
+class Operation[T](ABC):
     app: StgLayersApp
     key: ClassVar[str]
     label: ClassVar[str]
@@ -26,13 +26,6 @@ class MenuEntry[T](ABC):
 
     def label_for(self, item: T) -> str:
         return self.label
-
-    @abstractmethod
-    def command(self, item: T) -> MenuCommand: ...
-
-
-class Operation[T](MenuEntry[T]):
-    """An executable entry. Menu callbacks retain the item used to build the menu."""
 
     @abstractmethod
     async def execute(self, item: T) -> None: ...
@@ -76,20 +69,16 @@ class SelectionOperation(Operation[TreeItem]):
         return item is not None and self.is_applicable(item) and self.is_enabled(item)
 
 
-def supports_lines(item: TreeItem) -> bool:
-    return item.commit_id is None and (item.is_patch or item.is_file_or_hunk)
-
-
 class PreviewOperation(SelectionOperation):
     def binding_item(self) -> TreeItem | None:
         return self.app._shown_item
 
     def is_applicable(self, item: TreeItem) -> bool:
-        return supports_lines(item)
+        return item.commit_id is None and (item.is_patch or item.is_file_or_hunk)
 
 
 def commands[T](
-    operations: tuple[type[MenuEntry[T]], ...], app: StgLayersApp, item: T
+    operations: tuple[type[Operation[T]], ...], app: StgLayersApp, item: T
 ) -> tuple[MenuCommand, ...]:
     return tuple(
         operation.command(item) for cls in operations if (operation := cls(app)).is_applicable(item)

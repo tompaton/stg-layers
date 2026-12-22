@@ -3689,7 +3689,7 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
     asyncio.run(run_app())
 
 
-def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
+def test_selection_menu_line_moves_and_discard_confirmations() -> None:
     async def run_app() -> None:
         repository = FixtureRepository()
         app = StgLayersApp(repository)
@@ -3715,19 +3715,20 @@ def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
             await pilot.pause()
             preview = app.query_one("#diff-view", DiffTextArea)
             preview.move_cursor((0, 0))
-            await pilot.press("space", "l", "d")
+            await pilot.press("space", "o", "d")
             assert isinstance(app.screen, CommandMenu)
             assert app.screen.menu_title.startswith("Selection")
             await pilot.press("escape")
             row = preview.text.splitlines().index("+new unstaged")
             preview.move_cursor((row, 0))
             selection = preview.selection
-            await pilot.press("space", "l")
+            await pilot.press("space")
             menu = app.screen
             assert isinstance(menu, CommandMenu)
-            assert [command.label for command in menu.commands] == ["Stage lines"]
-            await pilot.press("escape")
-            assert app.screen is menu and menu.menu_title.startswith("Selection")
+            labels = {command.key: command.label for command in menu.commands}
+            assert labels["o"] == "Stage lines"
+            assert "n" not in labels
+            assert labels["s"] == "Diff stat…"
             await pilot.press("escape")
             assert app.focused is preview and preview.selection == selection
 
@@ -3735,7 +3736,7 @@ def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
             assert isinstance(app.screen, DiscardChangesDialog)
             await pilot.press("escape")
             assert repository.actions == []
-            await pilot.press("space", "l", "enter")
+            await pilot.press("space", "o")
             assert repository.actions == [("stage_lines", "unstaged.py", 2)]
 
     asyncio.run(run_app())
@@ -5048,11 +5049,11 @@ def test_preview_keys_move_selected_lines_only(
                 assert "d" not in bindings
                 await pilot.press("d")
                 assert preview.has_focus
-                await pilot.press("space", "l", "d")
+                await pilot.press("space", "n")
                 assert isinstance(app.screen, CommandMenu)
                 assert git.index_tree() == index
                 assert path.read_text() == worktree
-                await pilot.press("escape", "escape")
+                await pilot.press("escape")
             else:
                 assert bindings["d"].binding.show
                 assert "s" not in bindings
@@ -5111,7 +5112,7 @@ def test_preview_line_selection_rejects_multiple_hunks_and_supports_reverse_sele
             assert "Select added or removed" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
             preview.selection = Selection((first + 1, 0), (first, 0))
-            await pilot.press("space", "l", "s")
+            await pilot.press("space", "o")
             staged = git.git.run("git", "show", ":src/tracked.txt")
             assert "line 10\nline 11\nnew 10\nnew 11\n" in staged
             assert "new 70" not in staged
@@ -5303,7 +5304,7 @@ def test_s_moves_selected_staged_lines_into_current_patch(
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("space", "l", "s")
+            await pilot.press("space", "o")
             await pilot.pause()
             expected = base.replace("line 11\n", "line 11\nnew 10\n")
             assert git.git.run("git", "show", "HEAD:src/tracked.txt") == expected
@@ -5396,7 +5397,7 @@ def test_d_moves_selected_current_patch_lines_into_staged(
             preview = app.query_one("#diff-view", TextArea)
             preview.focus()
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("space", "l", "d")
+            await pilot.press("space", "n")
             await pilot.pause()
             assert not isinstance(app.screen, DiscardChangesDialog)
             assert git.git.run("git", "show", "HEAD:src/tracked.txt") == patched.replace(
@@ -5511,7 +5512,7 @@ def test_preview_keys_move_selected_lines_between_patches(
             preview.focus()
             assert preview.text.startswith("commit ") == (scope == "patch")
             preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("space", "l", "d" if toward_newer else "s")
+            await pilot.press("space", "n" if toward_newer else "o")
             await pilot.pause()
             # Tree expansion and cursor restoration run on successive refreshes.
             async with asyncio.timeout(3):

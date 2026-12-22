@@ -69,7 +69,7 @@ Patch status markers are:
 | **Left** | Tree | Collapse the node, or move to its parent. |
 
 Press a menu letter or use **Up / Down** and **Enter**. Press **Escape** to
-go back one level or close the menu. Keys written as **Space → m** are
+close the menu. Keys written as **Space → m** are
 pressed in sequence.
 
 With the tree hidden, you can switch between Patch Preview and File View,
@@ -95,8 +95,9 @@ it detects repository changes.
 
 The menu shows commands relevant to the selection and greys out commands
 blocked by its current state. In the tree, commands act on the selected item.
-In Patch Preview, **Space → m** moves selected lines and **Space → l** offers
-line operations labeled with their destination. **Space → d** opens the
+In Patch Preview, **Space → m** lets you choose a destination for selected lines.
+**Space → o** moves lines toward older patches and **Space → n** toward newer ones.
+**Space → d** opens the
 applicable Delete or Discard confirmation. In File View, **Space → f**
 returns to Patch Preview.
 
@@ -188,7 +189,7 @@ The gutter shows old-file and new-file line numbers from each hunk, in that
 order. Additions only have a new number, and removals only have an old number.
 Headers and wrapped continuations have blank gutters.
 
-Use **s** and **d** directly or through **Space → l** (Move Lines). For patch
+Use **s** and **d** directly or **Space → o** and **Space → n** in the menu. For patch
 transfers, **s** moves toward older patches and **d** toward newer patches,
 regardless of tree order. For unstaged lines, **s** stages and **d** is inactive.
 Use **Delete** to discard selected lines.
@@ -199,12 +200,12 @@ Use **Delete** to discard selected lines.
 | **n / p** | Any | Select the next / previous hunk in displayed tree order, including hunks in collapsed files. Focus stays in the preview. |
 | **Enter** | Unstaged/Staged file or hunk | Stage or unstage the selection. Selecting a file stages or unstages all its hunks. |
 | **Space → m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. The source is excluded from the target list. |
-| **Space → l → s** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
-| **Space → l → s** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
-| **Space → l → s** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
-| **Space → l → d** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
-| **Space → l → d** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
-| **Space → l → d** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
+| **Space → o** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
+| **Space → o** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
+| **Space → o** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
+| **Space → n** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
+| **Space → n** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
+| **Space → n** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
 | **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. **Discard cannot be undone.** |
 | **Arrow keys** | Any | Move through the diff. |
 | **Shift+Arrow keys** | Any | Select whole lines: Up/Left moves backward; Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |

@@ -54,7 +54,6 @@ def test_patch_menu_and_bindings_share_status_rules(status: PatchStatus, enabled
     assert "".join(command.key for command in commands if command.enabled) == enabled
     bindings = {"m": Shortcut.MOVE_TO, "e": Shortcut.EDIT_PATCH, "d": Shortcut.DELETE_PATCH}
     for command in commands:
-        assert command.execute is not None
         if command.key in bindings:
             assert bindings[command.key].operation(app).check_binding() == command.enabled
 
@@ -72,18 +71,17 @@ def test_preview_commands_share_line_validation_and_recheck_after_cursor_moves()
     preview.load_diff(item.diff_text)
     with mock_patch.object(preview, "selected_lines", wraps=preview.selected_lines) as validate:
         commands = {command.key: command for command in selection_menu(app, item)}
-        assert not commands["l"].enabled and not commands["d"].enabled
+        assert not any(commands[key].enabled for key in "ond")
+        assert Shortcut.MOVE_NEWER.operation(app).check_binding()
         validate.assert_called_once_with(item)
 
         preview.move_cursor((1, 0))
         commands = {command.key: command for command in selection_menu(app, item)}
-        assert commands["l"].enabled and commands["d"].enabled
+        assert commands["n"].enabled and commands["d"].enabled
         assert validate.call_count == 2
-    older, newer = commands["l"].children
+    older, newer = commands["o"], commands["n"]
     assert not older.enabled and newer.enabled
-    assert commands["l"].execute is None
     for shortcut, command in ((Shortcut.MOVE_OLDER, older), (Shortcut.MOVE_NEWER, newer)):
-        assert command.execute is not None
         assert shortcut.operation(app).check_binding() == command.enabled
 
 
@@ -112,7 +110,6 @@ def test_preview_menu_unstages_and_toggles_the_selected_item() -> None:
     with mock_patch("stg_layers.operations.changes.move_change") as move:
         for key in ("a", "f"):
             execute = commands[key].execute
-            assert execute is not None
             asyncio.run(execute())
         move.assert_awaited_once_with(app, item, toward_newer=True, advance_selection=True)
     app.active_preview.toggle_view.assert_called_once_with()
@@ -126,7 +123,6 @@ def test_menu_executes_directly_and_rechecks_selection_and_status() -> None:
     app.patches = (Patch("example", PatchStatus.UNAPPLIED, "", ()),)
     app._ensure_repository_ready.return_value = True
     push = next(c for c in selection_menu(app, item) if c.key == "p")
-    assert push.execute is not None
     with mock_patch("stg_layers.operations.patches.run_patch_operation") as run:
         asyncio.run(push.execute())
         run.assert_awaited_once_with(app, "push", "example")
@@ -154,7 +150,7 @@ def test_push_rechecks_patch_after_waiting_for_refresh(refreshed: Patch | None) 
 
     app._ensure_repository_ready.side_effect = finish_refresh
     push = next(c for c in selection_menu(app, item) if c.key == "p")
-    assert push.enabled and push.execute is not None
+    assert push.enabled
     asyncio.run(push.execute())
     app._ensure_repository_ready.assert_awaited_once()
     app._handle_repository_conflict_error.assert_not_called()
@@ -172,7 +168,7 @@ def test_uncommit_rechecks_latest_commit_after_waiting_for_refresh() -> None:
 
     app._ensure_repository_ready.side_effect = finish_refresh
     uncommit = next(c for c in selection_menu(app, app.selected_item) if c.key == "u")
-    assert uncommit.enabled and uncommit.execute is not None
+    assert uncommit.enabled
     asyncio.run(uncommit.execute())
     app._ensure_repository_ready.assert_awaited_once()
     app._handle_repository_conflict_error.assert_not_called()
@@ -191,7 +187,6 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     assert "".join(command.key for command in commands) == "rncb/tvq"
     assert [command.key for command in commands if not command.enabled] == ["/"]
     rebase = next(command for command in commands if command.key == "b")
-    assert rebase.execute is not None
     asyncio.run(rebase.execute())
     app.push_screen.assert_called_once()
     dialog, callback = app.push_screen.call_args.args
@@ -215,8 +210,10 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
         (TreeItem("File", "", file_path="a", commit_id="abc"), "s", "s"),
         (TreeItem("Group", "", change_area="unstaged"), "mads", "s"),
         (TreeItem("Dir", "", directory_path="src", change_area="unstaged"), "ads", "s"),
-        (TreeItem("File", "", file_path="a", change_area="staged"), "mafs", "maflds"),
-        (TreeItem("Hunk", "", file_path="a", hunk_index=0, patch_name="p"), "mfs", "mflds"),
+        (TreeItem("File", "", file_path="a", change_area="unstaged"), "mafds", "mafods"),
+        (TreeItem.for_patch_selection("p"), "mpPehHcds", "mpPehHconds"),
+        (TreeItem("File", "", file_path="a", change_area="staged"), "mafs", "mafonds"),
+        (TreeItem("Hunk", "", file_path="a", hunk_index=0, patch_name="p"), "mfs", "mfonds"),
     ],
 )
 def test_selection_shortcuts_by_pane(item: TreeItem, tree_keys: str, preview_keys: str) -> None:
