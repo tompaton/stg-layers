@@ -16,6 +16,23 @@ from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult
 
 
+def test_patch_lookups_use_the_supplied_snapshot() -> None:
+    repository = Mock(spec=MoveRepository)
+    earlier = Patch("earlier", PatchStatus.APPLIED, "", ())
+    current = Patch("current", PatchStatus.CURRENT, "", ())
+    queued = Patch("queued", PatchStatus.UNAPPLIED, "", ())
+    mover = MoveController(repository, (earlier, current, queued))
+    assert mover.get_patch("earlier") is earlier
+    assert mover.get_patch("queued") is queued
+    assert mover.get_patch("missing") is None
+    assert mover.get_patch(None) is None
+    assert mover.current_patch is current
+
+    empty = MoveController(repository, ())
+    assert empty.get_patch("current") is None
+    assert empty.current_patch is None
+
+
 @pytest.mark.parametrize("advance", [False, True])
 def test_stage_follows_destination_or_advances_in_source(advance: bool) -> None:
     repository = Mock(spec=MoveRepository)

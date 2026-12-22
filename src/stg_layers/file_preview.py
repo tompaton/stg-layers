@@ -15,6 +15,7 @@ from textual.widgets import Static
 
 from stg_layers.diff_preview import DiffTextArea, diff_line_numbers
 from stg_layers.models import ChangeArea, DiffHunk, FileChange, FileStatus, Patch, TreeItem
+from stg_layers.operations import Shortcut
 from stg_layers.tree_walker import walk_nodes
 
 
@@ -317,7 +318,7 @@ class FilePreview(DiffTextArea):
     """Read-only changes to one path across patches and local changes."""
 
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "Patch view", priority=True, show=True),
+        Shortcut.TOGGLE_FILE_VIEW.binding("f", "Patch view", priority=True, show=True),
         Binding("n", "move_file_layer(True)", "Newer layer", priority=True, show=True),
         Binding("p", "move_file_layer(False)", "Older layer", priority=True, show=True),
     ]

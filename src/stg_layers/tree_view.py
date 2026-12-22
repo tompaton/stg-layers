@@ -6,6 +6,7 @@ from textual.widgets import Tree
 from textual.widgets._tree import TreeNode
 
 from stg_layers.models import Commit, CommitDetails, FileChange, Patch, PatchStatus, TreeItem
+from stg_layers.operations import Shortcut
 from stg_layers.settings import TreeExpansion
 from stg_layers.tree_builder import TreeBuilder
 from stg_layers.tree_walker import walk_nodes
@@ -20,32 +21,17 @@ class LayerTree(Tree[TreeItem]):
     _active_search_node: TreeNode[TreeItem] | None = None
 
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "File view", show=False),
-        Binding("m", "app.choose_move_target(False)", "Move to…", priority=True, show=False),
+        Shortcut.TOGGLE_FILE_VIEW.binding("f", "File view"),
+        Shortcut.MOVE_TO.binding("m", "Move to…", priority=True),
+        Shortcut.STAGE.binding("enter", "Stage/unstage", priority=True),
+        Shortcut.CREATE_PATCH.binding("n", "New patch"),
+        Shortcut.DELETE_PATCH.binding("delete", "Delete patch"),
+        Shortcut.DISCARD_CHANGES.binding("delete", "Discard changes"),
+        Shortcut.EDIT_PATCH.binding("e", "Edit patch"),
         Binding(
-            "enter",
-            "apply_selected_change",
-            "Stage/unstage",
-            show=False,
-            priority=True,
+            "ctrl+down", "app.move_change(False)", "Move change down", show=False, priority=True
         ),
-        Binding("n", "create_patch", "New patch", show=False),
-        Binding("delete", "app.delete_selected", "Delete/discard", show=False),
-        Binding("e", "app.edit_selected_patch", "Edit patch", show=False),
-        Binding(
-            "ctrl+down",
-            "move_change_down",
-            "Move change down",
-            show=False,
-            priority=True,
-        ),
-        Binding(
-            "ctrl+up",
-            "move_change_up",
-            "Move change up",
-            show=False,
-            priority=True,
-        ),
+        Binding("ctrl+up", "app.move_change(True)", "Move change up", show=False, priority=True),
         Binding("left", "collapse_or_parent", show=False),
         Binding("right", "expand_or_child", show=False),
     ]
@@ -88,18 +74,6 @@ class LayerTree(Tree[TreeItem]):
         if await self.app.run_action("cancel_search"):
             event.prevent_default()
             event.stop()
-
-    async def action_move_change_down(self) -> None:
-        await self.app.run_action("move_change_down")
-
-    async def action_move_change_up(self) -> None:
-        await self.app.run_action("move_change_up")
-
-    async def action_create_patch(self) -> None:
-        await self.app.run_action("create_patch")
-
-    async def action_apply_selected_change(self) -> None:
-        await self.app.run_action("apply_selected_change")
 
     def action_collapse_or_parent(self) -> None:
         node = self.cursor_node

@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from rich.text import Text
@@ -14,12 +15,12 @@ from textual.widgets.option_list import Option
 class MenuCommand:
     key: str
     label: str
-    action: str
+    execute: Callable[[], Awaitable[None]] | None = None
     enabled: bool = True
     children: tuple["MenuCommand", ...] = ()
 
 
-class CommandMenu(ModalScreen[str | None]):
+class CommandMenu(ModalScreen[MenuCommand | None]):
     """A temporary menu with mnemonic keys and arrow-key navigation."""
 
     BINDINGS = [Binding("escape", "cancel", "Close", show=False)]
@@ -80,7 +81,7 @@ class CommandMenu(ModalScreen[str | None]):
         if not command.enabled:
             return
         if not command.children:
-            self.dismiss(command.action)
+            self.dismiss(command)
             return
         self._parents.append((self.menu_title, self.commands, index))
         self._show_level(command.label, command.children)

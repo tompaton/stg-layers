@@ -60,7 +60,7 @@ class _SelectedDiff:
     zero_context: bool = False
 
 
-class ChangeMover:
+class RepositoryChangeMover:
     def __init__(self, repository: StGitRepository) -> None:
         self.repository = repository
         self.git = repository.git

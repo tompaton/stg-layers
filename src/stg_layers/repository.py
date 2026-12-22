@@ -4,7 +4,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TypeVar
 
-from stg_layers.change_moves import ChangeMover, ChangeSelection, MoveTarget
+from stg_layers.change_moves import ChangeSelection, MoveTarget, RepositoryChangeMover
 from stg_layers.commands import CommandRunner
 from stg_layers.errors import RepositoryError
 from stg_layers.git import Git, extract_hunk_diff
@@ -239,7 +239,7 @@ class StGitRepository:
     def move_to_target(
         self, selection: ChangeSelection, target: MoveTarget, *, message: str | None = None
     ) -> None:
-        ChangeMover(self).move(selection, target, message)
+        RepositoryChangeMover(self).move(selection, target, message)
 
     def squash_message_template(self, source: str, target: str) -> str:
         return self.stg.squash_message_template(source, target)

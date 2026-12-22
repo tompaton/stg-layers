@@ -42,6 +42,8 @@ from stg_layers.models import (
     PatchStatus,
     hunk_key,
 )
+from stg_layers.operations.changes import move_change
+from stg_layers.operations.preview import DiffStat
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.repository import PatchChangeMoveResult, PatchMoveResult, StGitRepository
 from stg_layers.search import Search, TreeMatch
@@ -3228,17 +3230,13 @@ def test_patch_labels_use_compact_ids_titles_and_status_markers() -> None:
 
 def test_loaded_patch_accessors_distinguish_unloaded_and_empty_stacks() -> None:
     app = StgLayersApp(FixtureRepository())
-    assert app._get_patch("missing") is None
-    assert app._get_patch(None) is None
-    assert app._current_patch is None
+    assert app.patches == ()
     with pytest.raises(RepositoryError, match="has not been loaded"):
         app._require_loaded_patches()
 
     app._loaded_data = (), (), ()
     assert app._require_loaded_patches() == ()
-    assert app._get_patch("missing") is None
-    assert app._get_patch(None) is None
-    assert app._current_patch is None
+    assert app.patches == ()
 
 
 def test_patch_accessors_follow_the_latest_loaded_snapshot() -> None:
@@ -3248,21 +3246,18 @@ def test_patch_accessors_follow_the_latest_loaded_snapshot() -> None:
     queued = Patch("queued", PatchStatus.UNAPPLIED, "", ())
     patches = (earlier, current, queued)
     app._loaded_data = patches, (), ()
+    assert app.patches is patches
     assert app._require_loaded_patches() is patches
-    assert app._get_patch("earlier") is earlier
-    assert app._get_patch("missing") is None
-    assert app._get_patch(None) is None
-    assert app._current_patch is current
+    assert app._applied_patch_names() == {"earlier", "current"}
 
     app._loaded_data = (queued,), (), ()
-    assert app._get_patch("current") is None
-    assert app._get_patch("queued") is queued
-    assert app._current_patch is None
+    assert app.patches == (queued,)
+    assert app._applied_patch_names() == set()
 
     new_current = replace(queued, status=PatchStatus.CURRENT)
     app._loaded_data = (new_current,), (), ()
-    assert app._get_patch("queued") is new_current
-    assert app._current_patch is new_current
+    assert app.patches == (new_current,)
+    assert app._applied_patch_names() == {"queued"}
 
 
 @pytest.mark.parametrize(
@@ -4222,7 +4217,10 @@ def test_commit_diff_stat_waits_for_pending_details() -> None:
             tree.reveal_selection(tree.root.children[-1].children[0])
             await pilot.pause()
             assert repository.loads == 1
-            action = asyncio.create_task(app.action_show_diff_stat())
+            item = app.selected_item
+            assert item is not None
+            diff_stat = DiffStat(app)
+            action = asyncio.create_task(diff_stat.execute(item))
             await asyncio.sleep(0)
             assert not action.done()
             repository.release.set()
@@ -4571,8 +4569,8 @@ def test_search_refreshes_tree_and_restores_rebuilt_origin(exit_key: str) -> Non
             await pilot.pause()
             origin, new, other = tree.root.children[1].children
             assert tree.cursor_node is other
-            assert not await app.run_action("refresh_stack")
-            assert not await app.run_action("view_settings")
+            assert "r" not in app.screen.active_bindings
+            assert "v" not in app.screen.active_bindings
             await pilot.press("down")
             assert tree.cursor_node is new
             await pilot.press("up", exit_key)
@@ -4966,7 +4964,7 @@ def test_preview_line_selection_rejects_multiple_hunks_and_supports_reverse_sele
             second = lines.index("+new 70")
             preview.selection = Selection((first, 0), (second, 0))
             index = git.index_tree()
-            await app.run_action("stage_selected_lines")
+            await pilot.press("s")
             assert "single diff hunk" in str(app.query_one("#status", Static).render())
             assert git.index_tree() == index
             await pilot.press("delete")
@@ -5211,7 +5209,8 @@ def test_s_on_staged_lines_requires_current_patch(line_repository: StGitReposito
             await pilot.pause()
             assert "s" not in app.screen.active_bindings
             assert "d" in app.screen.active_bindings
-            await app.run_action("stage_selected_lines")
+            # Exercise the controller's guard even though the shortcut is disabled.
+            await move_change(app, app._shown_item, toward_newer=False, lines_only=True)
             assert git.index_tree() == index
             assert "no current patch" in str(app.query_one("#status", Static).render())
 
@@ -5316,7 +5315,7 @@ def test_rejected_patch_line_move_does_not_fall_through_to_whole_hunk() -> None:
                     0,
                 )
             )
-            await app.run_action("remove_selected_lines")
+            await pilot.press("d")
             assert repository.actions[0][0] == "move_patch_lines"
             assert repository.patch_change_moves == []
             assert "edge of the stack" in str(app.query_one("#status", Static).render())
@@ -5537,7 +5536,7 @@ def test_move_target_picker_moves_captured_selection(
                 preview = app.query_one("#diff-view", TextArea)
                 preview.focus()
                 preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
-            await pilot.press("m")
+            await pilot.press("space", "m")
             assert isinstance(app.screen, MoveTargetDialog)
             assert MoveTarget(change_area=source) not in app.screen.targets
             assert MoveTarget(patch_name="target") in app.screen.targets

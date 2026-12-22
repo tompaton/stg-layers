@@ -14,6 +14,7 @@ from textual.widgets.text_area import Selection
 from stg_layers.errors import RepositoryError
 from stg_layers.git import parse_diff
 from stg_layers.models import TreeItem
+from stg_layers.operations import Shortcut
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.tree_view import ACTIVE_SEARCH_MATCH_STYLE, SEARCH_MATCH_STYLE
 from stg_layers.tree_walker import walk_nodes
@@ -75,7 +76,7 @@ class DiffTextArea(TextArea):
         def app(self) -> StgLayersApp: ...
 
     BINDINGS = [
-        Binding("f", "app.toggle_file_view", "File view", priority=True, show=True),
+        Shortcut.TOGGLE_FILE_VIEW.binding("f", "File view", priority=True, show=True),
         Binding("shift+up,shift+left", "extend_line_selection(False)", show=False, priority=True),
         Binding("shift+down,shift+right", "extend_line_selection(True)", show=False, priority=True),
     ]
@@ -248,14 +249,16 @@ class DiffTextArea(TextArea):
 
 
 class DiffPreview(DiffTextArea):
+    _line_validation: tuple[tuple[TreeItem, Selection, int], bool] | None = None
+
     BINDINGS = [
-        Binding("m", "app.choose_move_target(True)", "Move to…", priority=True, show=False),
+        Shortcut.MOVE_LINES_TO.binding("m", "Move to…", priority=True),
         Binding("n", "next_hunk", "Next hunk", priority=True, show=True),
         Binding("p", "previous_hunk", "Previous hunk", priority=True, show=True),
-        Binding("enter", "apply_change", "Stage/unstage", priority=True, show=False),
-        Binding("s", "app.preview_line_shortcut(False)", "Stage/Move lines", priority=True),
-        Binding("d", "app.preview_line_shortcut(True)", "Move/Unstage lines", priority=True),
-        Binding("delete", "discard_preview_lines", "Discard lines", priority=True, show=False),
+        Shortcut.STAGE_PREVIEW.binding("enter", "Stage/unstage", priority=True),
+        Shortcut.MOVE_OLDER.binding("s", "Stage/Move lines", priority=True, show=True),
+        Shortcut.MOVE_NEWER.binding("d", "Move/Unstage lines", priority=True, show=True),
+        Shortcut.DISCARD_LINES.binding("delete", "Discard lines", priority=True),
     ]
 
     def show_item(self, item: TreeItem, *, same_selection: bool, refreshing: bool) -> None:
@@ -263,6 +266,7 @@ class DiffPreview(DiffTextArea):
             self.app._show_selection_title(item.title)
         scroll = self.scroll_offset
         selection = self.selection
+        self._line_validation = None
         self.load_diff(item.diff_text or "No text diff available.", header=item.commit_header)
         # Automatic refresh restores the selection after remapping changed lines.
         if refreshing and same_selection and self.display:
@@ -302,11 +306,19 @@ class DiffPreview(DiffTextArea):
     def action_previous_hunk(self) -> None:
         self._navigate_hunk(forward=False)
 
-    async def action_apply_change(self) -> None:
-        await self.app.run_action("apply_preview_change")
-
-    async def action_discard_preview_lines(self) -> None:
-        await self.app.run_action("discard_preview_lines")
+    def has_selected_lines(self, item: TreeItem) -> bool:
+        # Move and discard share the same validation, which can parse the entire diff.
+        key = (item, self.selection, self.diff_start)
+        if self._line_validation is not None and self._line_validation[0] == key:
+            return self._line_validation[1]
+        try:
+            self.selected_lines(item)
+        except RepositoryError:
+            valid = False
+        else:
+            valid = True
+        self._line_validation = (key, valid)
+        return valid
 
     def selected_lines(self, item: TreeItem) -> HunkLineSelection:
         first, last = sorted(row - self.diff_start for row, _ in self.selection)
