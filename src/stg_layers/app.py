@@ -206,37 +206,7 @@ class StgLayersApp(App[None]):
             | None
         ) = None
 
-    @property
-    def newest_first(self) -> bool:
-        return self._view_settings.newest_first
-
-    def _require_loaded_patches(self) -> tuple[Patch, ...]:
-        """Return the loaded stack, including an empty one, or report missing data."""
-        if self._loaded_data is None:
-            raise RepositoryError("The patch stack has not been loaded.")
-        return self._loaded_data[0]
-
-    @property
-    def patches(self) -> tuple[Patch, ...]:
-        """The current patch snapshot, or an empty tuple before the stack loads."""
-        return self._loaded_data[0] if self._loaded_data is not None else ()
-
-    @property
-    def patch_tree(self) -> LayerTree:
-        return self.query_one("#patch-tree", LayerTree)
-
-    @property
-    def file_view(self) -> FilePreview:
-        return self.query_one("#file-view", FilePreview)
-
-    @property
-    def diff_view(self) -> DiffPreview:
-        return self.query_one("#diff-view", DiffPreview)
-
-    @property
-    def active_preview(self) -> DiffPreview | FilePreview:
-        file_view = self.file_view
-        return file_view if file_view.display else self.diff_view
+    # UI composition and accessors
 
     def get_default_screen(self) -> Screen:
         return MainScreen(id="_default")
@@ -280,45 +250,35 @@ class StgLayersApp(App[None]):
         branch = self.repository.branch or "detached HEAD"
         return Text(f"Repository {directory} [{branch}]", style="bold")
 
-    async def on_mount(self) -> None:
-        await self._load_stack()
-        self.set_interval(self.AUTO_REFRESH_INTERVAL, self._refresh_changed_repository)
+    @property
+    def patch_tree(self) -> LayerTree:
+        return self.query_one("#patch-tree", LayerTree)
 
-    def on_unmount(self) -> None:
-        self._save_tree_state()
+    @property
+    def file_view(self) -> FilePreview:
+        return self.query_one("#file-view", FilePreview)
 
-    def _save_tree_state(self) -> None:
-        if self._tree_state_path is None or self._layer_tree is None:
-            return
-        try:
-            save_tree_expansion(self._tree_state_path, self._layer_tree.expansion_state())
-        except OSError as error:
-            self.log.warning(f"Could not save tree state: {error}")
+    @property
+    def diff_view(self) -> DiffPreview:
+        return self.query_one("#diff-view", DiffPreview)
 
-    def _load_tree_state(self) -> TreeExpansion | None:
-        if self._config_path is None:
-            return None
-        path = tree_state_path(self._config_path, self.repository.root, self.repository.branch)
-        if path == self._tree_state_path:
-            return None
-        self._save_tree_state()
-        self._tree_state_path = path
-        return load_tree_expansion(path)
+    @property
+    def active_preview(self) -> DiffPreview | FilePreview:
+        file_view = self.file_view
+        return file_view if file_view.display else self.diff_view
 
-    async def _refresh_changed_repository(self) -> None:
-        if (
-            self._repository_busy
-            or self.workers
-            or len(self.screen_stack) > 1
-            or self._conflict_locked
-            or self.repository.stack_operation_pending
-        ):
-            return
-        self._auto_refresh_done.clear()
-        try:
-            await self._load_stack(only_if_changed=True)
-        finally:
-            self._auto_refresh_done.set()
+    @property
+    def selected_item(self) -> TreeItem | None:
+        node = self.patch_tree.cursor_node
+        return node.data if node is not None else None
+
+    def _show_selection_title(self, title: str) -> None:
+        self.query_one("#selection-title", Static).update(title)
+
+    def _show_status(self, message: str) -> None:
+        self.query_one("#status", Static).update(message)
+
+    # Bindings and actions
 
     @on(Tree.NodeSelected)
     def on_tree_node_selected(self, event: Tree.NodeSelected[TreeItem]) -> None:
@@ -338,47 +298,6 @@ class StgLayersApp(App[None]):
     def on_tree_node_expanded(self, event: Tree.NodeExpanded[TreeItem]) -> None:
         self._request_commit_details(event.node.data)
 
-    def _history_entries(self) -> tuple[tuple[Commit, CommitDetails | None], ...]:
-        return tuple((commit, self._commit_details.get(commit.oid)) for commit in self._history)
-
-    def _request_commit_details(self, item: TreeItem | None) -> Worker[None] | None:
-        if item is None or not item.is_commit:
-            return None
-        oid = item.commit_id
-        assert oid is not None
-        if oid in self._commit_details:
-            return None
-        if oid not in self._loading_commits:
-            self._loading_commits[oid] = self.run_worker(
-                self._load_commit_details(oid), group="commit-details"
-            )
-        return self._loading_commits[oid]
-
-    async def _load_commit_details(self, oid: str) -> None:
-        try:
-            details = await asyncio.to_thread(self.repository.load_commit_details, oid)
-        except RepositoryError as error:
-            self._show_status(f"Could not load commit {oid[:12]}: {error}")
-            return
-        finally:
-            self._loading_commits.pop(oid, None)
-
-        tree = self.patch_tree
-        node = next(
-            (
-                node
-                for node in walk_nodes(tree.root)
-                if node.data is not None and node.data.is_commit and node.data.commit_id == oid
-            ),
-            None,
-        )
-        if node is not None:
-            self._commit_details[oid] = details
-            TreeBuilder.set_commit_details(node, details)
-            tree.restore_descendant_expansion(node)
-            if node is tree.cursor_node:
-                self._show_tree_item(node.data)
-
     def _show_tree_item(self, item: TreeItem | None, *, refreshing: bool = False) -> None:
         if item == self._shown_item:
             # Other layers of the same file may have changed.
@@ -392,22 +311,8 @@ class StgLayersApp(App[None]):
         self._shown_item = item
         self.active_preview.show_item(item, same_selection=same_selection, refreshing=refreshing)
 
-    @property
-    def selected_item(self) -> TreeItem | None:
-        node = self.patch_tree.cursor_node
-        return node.data if node is not None else None
-
     def action_focus_preview(self) -> None:
         self.active_preview.focus()
-
-    def _applied_patch_names(self) -> set[str]:
-        return {patch.name for patch in self.patches if patch.is_applied}
-
-    def _show_selection_title(self, title: str) -> None:
-        self.query_one("#selection-title", Static).update(title)
-
-    def _show_status(self, message: str) -> None:
-        self.query_one("#status", Static).update(message)
 
     def action_workspace_menu(self) -> None:
         entries = commands(
@@ -493,6 +398,8 @@ class StgLayersApp(App[None]):
     async def action_move_change(self, up: bool) -> None:
         await changes.move_change(self, self.selected_item, toward_newer=up == self.newest_first)
 
+    # Search
+
     def action_focus_search(self) -> None:
         self._search.focus()
 
@@ -510,12 +417,34 @@ class StgLayersApp(App[None]):
     def _accept_search(self) -> None:
         self._search.finish()
 
-    async def _reload_after_move(self, result: MoveResult) -> None:
-        await self._load_stack(
-            preferred_selection=result.selection,
-            expansion_fallback_path=result.expansion_fallback_path,
-            success_status=result.summary,
-        )
+    # Stack and view state
+
+    @property
+    def newest_first(self) -> bool:
+        return self._view_settings.newest_first
+
+    @property
+    def patches(self) -> tuple[Patch, ...]:
+        """The current patch snapshot, or an empty tuple before the stack loads."""
+        return self._loaded_data[0] if self._loaded_data is not None else ()
+
+    def _applied_patch_names(self) -> set[str]:
+        return {patch.name for patch in self.patches if patch.is_applied}
+
+    def _require_loaded_patches(self) -> tuple[Patch, ...]:
+        """Return the loaded stack, including an empty one, or report missing data."""
+        if self._loaded_data is None:
+            raise RepositoryError("The patch stack has not been loaded.")
+        return self._loaded_data[0]
+
+    # Load and refresh
+
+    async def on_mount(self) -> None:
+        await self._load_stack()
+        self.set_interval(self.AUTO_REFRESH_INTERVAL, self._refresh_changed_repository)
+
+    def on_unmount(self) -> None:
+        self._save_tree_state()
 
     async def _load_stack(
         self,
@@ -597,6 +526,28 @@ class StgLayersApp(App[None]):
                 success_status or f"Loaded {count} patch{'es' if count != 1 else ''} ({order})."
             )
 
+    async def _reload_after_move(self, result: MoveResult) -> None:
+        await self._load_stack(
+            preferred_selection=result.selection,
+            expansion_fallback_path=result.expansion_fallback_path,
+            success_status=result.summary,
+        )
+
+    async def _refresh_changed_repository(self) -> None:
+        if (
+            self._repository_busy
+            or self.workers
+            or len(self.screen_stack) > 1
+            or self._conflict_locked
+            or self.repository.stack_operation_pending
+        ):
+            return
+        self._auto_refresh_done.clear()
+        try:
+            await self._load_stack(only_if_changed=True)
+        finally:
+            self._auto_refresh_done.set()
+
     def _restore_after_refresh(self, tree: LayerTree, previous: TreeItem | None) -> None:
         nodes = walk_nodes(tree.root)
         preview = self.active_preview
@@ -619,6 +570,71 @@ class StgLayersApp(App[None]):
         if not self._search.refresh(nodes) and node is not None:
             tree.call_after_refresh(tree.reveal_selection, node)
 
+    # Tree state persistence
+
+    def _save_tree_state(self) -> None:
+        if self._tree_state_path is None or self._layer_tree is None:
+            return
+        try:
+            save_tree_expansion(self._tree_state_path, self._layer_tree.expansion_state())
+        except OSError as error:
+            self.log.warning(f"Could not save tree state: {error}")
+
+    def _load_tree_state(self) -> TreeExpansion | None:
+        if self._config_path is None:
+            return None
+        path = tree_state_path(self._config_path, self.repository.root, self.repository.branch)
+        if path == self._tree_state_path:
+            return None
+        self._save_tree_state()
+        self._tree_state_path = path
+        return load_tree_expansion(path)
+
+    # Commit history
+
+    def _history_entries(self) -> tuple[tuple[Commit, CommitDetails | None], ...]:
+        return tuple((commit, self._commit_details.get(commit.oid)) for commit in self._history)
+
+    def _request_commit_details(self, item: TreeItem | None) -> Worker[None] | None:
+        if item is None or not item.is_commit:
+            return None
+        oid = item.commit_id
+        assert oid is not None
+        if oid in self._commit_details:
+            return None
+        if oid not in self._loading_commits:
+            self._loading_commits[oid] = self.run_worker(
+                self._load_commit_details(oid), group="commit-details"
+            )
+        return self._loading_commits[oid]
+
+    async def _load_commit_details(self, oid: str) -> None:
+        try:
+            details = await asyncio.to_thread(self.repository.load_commit_details, oid)
+        except RepositoryError as error:
+            self._show_status(f"Could not load commit {oid[:12]}: {error}")
+            return
+        finally:
+            self._loading_commits.pop(oid, None)
+
+        tree = self.patch_tree
+        node = next(
+            (
+                node
+                for node in walk_nodes(tree.root)
+                if node.data is not None and node.data.is_commit and node.data.commit_id == oid
+            ),
+            None,
+        )
+        if node is not None:
+            self._commit_details[oid] = details
+            TreeBuilder.set_commit_details(node, details)
+            tree.restore_descendant_expansion(node)
+            if node is tree.cursor_node:
+                self._show_tree_item(node.data)
+
+    # Conflict resolution and error handling
+
     async def _ensure_repository_ready(self) -> bool:
         await self._auto_refresh_done.wait()
         if self._conflict_locked:
@@ -631,13 +647,6 @@ class StgLayersApp(App[None]):
             self._conflict_locked = False
             return True
         return False
-
-    def _on_repository_conflict_resolution(self, resolution: str | None) -> None:
-        if resolution != "refresh":
-            self.exit()
-            return
-        self._conflict_locked = False
-        self.run_worker(self._load_stack(), exclusive=True)
 
     @asynccontextmanager
     async def _report_repository_errors(
@@ -720,3 +729,10 @@ class StgLayersApp(App[None]):
                     "Repository refreshed. Local changes were manually resolved; recovery "
                     f"stash {retained_stash} was retained."
                 )
+
+    def _on_repository_conflict_resolution(self, resolution: str | None) -> None:
+        if resolution != "refresh":
+            self.exit()
+            return
+        self._conflict_locked = False
+        self.run_worker(self._load_stack(), exclusive=True)
