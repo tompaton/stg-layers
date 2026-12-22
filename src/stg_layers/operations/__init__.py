@@ -9,7 +9,7 @@ from .base import SelectionOperation, WorkspaceOperation
 from .changes import DiscardChanges, MoveLinesTo, MoveTo, Stage, StagePreview
 from .patches import DeletePatch, EditPatch
 from .preview import DiscardLines, MoveNewer, MoveOlder, ToggleFileView
-from .workspace import CreatePatch, OpenViewSettings, Refresh, StartSearch
+from .workspace import CreatePatch, OpenViewSettings, Refresh, StartSearch, ToggleTree
 
 if TYPE_CHECKING:
     from stg_layers.app import StgLayersApp
@@ -22,6 +22,7 @@ class Shortcut(Enum):
     REFRESH = Refresh
     CREATE_PATCH = CreatePatch
     START_SEARCH = StartSearch
+    TOGGLE_TREE = ToggleTree
     VIEW_SETTINGS = OpenViewSettings
     EDIT_PATCH = EditPatch
     DELETE_PATCH = DeletePatch

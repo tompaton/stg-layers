@@ -107,6 +107,21 @@ class StartSearch(OutsideSearch):
         self.app._search.start()
 
 
+class ToggleTree(OutsideSearch):
+    key = "t"
+
+    def label_for(self, item: None) -> str:
+        return "Hide tree" if self.app.tree_pane.display else "Show tree"
+
+    async def execute(self, item: None) -> None:
+        pane = self.app.tree_pane
+        if pane.display:
+            self.app.active_preview.focus()
+            pane.display = False
+        else:
+            self.app.action_focus_tree()
+
+
 class OpenViewSettings(OutsideSearch):
     key, label = "v", "View Settings…"
 

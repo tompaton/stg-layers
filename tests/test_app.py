@@ -1767,8 +1767,9 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
             preview = app.query_one("#file-view", FilePreview)
             assert current.parent is not None
             current.parent.collapse()
-            await pilot.press("p")
+            await pilot.press("t", "p")
             assert tree.cursor_node is older
+            assert not app.tree_pane.display
 
             for layer, addition in (
                 ("current", "~two"),
@@ -1777,6 +1778,7 @@ def test_file_view_keys_navigate_file_layers_in_chronological_order(newest_first
             ):
                 await pilot.press("n")
                 assert tree.cursor_node is files[layer]
+                assert app.tree_pane.display
                 assert preview.has_focus
                 row = preview.text.splitlines().index(addition)
                 assert str(preview.get_line(row).spans[-1].style) == "bold"
@@ -3735,6 +3737,133 @@ def test_selection_menu_line_submenu_and_discard_confirmations() -> None:
     asyncio.run(run_app())
 
 
+@pytest.mark.parametrize("file_view", [False, True])
+def test_toggle_tree_expands_preview_and_restores_tree_focus(file_view: bool) -> None:
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            node = tree.root.children[1].children[0]
+            tree.reveal_selection(node)
+            tree.focus()
+            await pilot.pause()
+            if file_view:
+                await pilot.press("f")
+            preview = app.active_preview
+            width = preview.size.width
+            await pilot.press("t")
+            await pilot.pause()
+            assert not app.tree_pane.display and preview.has_focus
+            assert preview.size.width > width
+            assert tree.cursor_node is node
+            await pilot.press("backslash")
+            menu = app.screen
+            assert isinstance(menu, CommandMenu)
+            assert next(c.label for c in menu.commands if c.key == "t") == "Show tree"
+            await pilot.press("t")
+            await pilot.pause()
+            assert app.tree_pane.display and tree.has_focus
+            assert preview.size.width == width
+            assert tree.cursor_node is node
+            await pilot.press("backslash", "t")
+            assert not app.tree_pane.display and preview.has_focus
+            await pilot.press("f")
+            assert not app.tree_pane.display and app.active_preview.has_focus
+            assert app.file_view.display != file_view
+            await pilot.press("shift+tab")
+            assert app.tree_pane.display and tree.has_focus
+
+    asyncio.run(run_app())
+
+
+def test_hidden_tree_follows_preview_navigation_and_search() -> None:
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            staged = tree.root.children[1].children[0]
+            tree.reveal_selection(staged)
+            tree.focus()
+            await pilot.pause()
+            await pilot.press("t", "n")
+            await pilot.pause()
+            assert tree.cursor_node is staged.children[0]
+            assert not app.tree_pane.display
+            await pilot.press("slash", "a", "f", "t", "e", "r")
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            assert app.selected_item is not None and app.selected_item.patch_name == "types [notes]"
+            assert not app.tree_pane.display
+            await pilot.press("escape")
+            await pilot.pause()
+            assert tree.cursor_node is staged.children[0]
+            assert not app.tree_pane.display and app.diff_view.has_focus
+            await pilot.press("n")
+            await pilot.pause()
+            assert app.selected_item is not None and app.selected_item.patch_name == "types [notes]"
+            assert app.tree_pane.display and app.diff_view.has_focus
+            await pilot.press("t", "slash", "s", "t", "a", "g", "e", "d")
+            await pilot.pause(Search.DIFF_DEBOUNCE_SECONDS * 2)
+            await pilot.press("enter")
+            await pilot.pause()
+            assert app.selected_item is not None and app.selected_item.change_area
+            assert not app.tree_pane.display and app.diff_view.has_focus
+
+    asyncio.run(run_app())
+
+
+def test_hidden_tree_stays_hidden_while_staging_from_preview() -> None:
+    async def run_app() -> None:
+        fixture = FixtureRepository()
+        repository = MutableFixtureRepository(
+            unstaged=tuple(fixture._file_change(path, "old", "new") for path in ("a", "b"))
+        )
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            tree.reveal_selection(tree.root.children[0].children[0])
+            tree.focus()
+            await pilot.pause()
+            await pilot.press("t", "enter")
+            await pilot.pause()
+            assert not app.tree_pane.display and app.diff_view.has_focus
+            assert app.selected_item is not None and app.selected_item.file_path == "b"
+            await pilot.press("tab")
+            assert tree.has_focus and app.tree_pane.display
+            assert app.selected_item.file_path == "b"
+
+    asyncio.run(run_app())
+
+
+def test_hidden_tree_returns_on_refresh_and_patch_creation() -> None:
+    async def run_app() -> None:
+        repository = MutableFixtureRepository()
+        app = StgLayersApp(repository)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("t")
+            await app._refresh_changed_repository()
+            assert not app.tree_pane.display
+            repository.staged.append(repository._file_change("new.txt", "old", "new"))
+            await app._refresh_changed_repository()
+            await pilot.pause()
+            assert app.tree_pane.display
+            await pilot.press("t", "r")
+            await app.workers.wait_for_complete()
+            assert app.tree_pane.display
+            await pilot.press("t", "backslash", "n", "escape")
+            assert not app.tree_pane.display
+            await pilot.press("backslash", "n")
+            await pilot.click("#create-patch")
+            await app.workers.wait_for_complete()
+            assert repository.created_messages
+            assert app.tree_pane.display
+
+    asyncio.run(run_app())
+
+
 @pytest.mark.parametrize("from_tree", [True, False])
 def test_workspace_menu_restores_focus_and_search_scope(
     from_tree: bool, monkeypatch: pytest.MonkeyPatch
@@ -3990,8 +4119,9 @@ def test_search_prompt_navigation_and_location_restore(
 
 
 @pytest.mark.parametrize("file_view", [False, True])
+@pytest.mark.parametrize("maximized", [False, True])
 def test_diff_search_jumps_across_visible_patches_and_working_changes(
-    file_view: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    file_view: bool, maximized: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(Search, "RESULT_LIMIT", 4)
 
@@ -4044,11 +4174,9 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
             tree.move_cursor(origin)
             tree.root.children[2].collapse()
             await pilot.pause()
-            if file_view:
-                await pilot.press("f")
-            else:
-                app.action_focus_preview()
-                await pilot.pause()
+            await pilot.press("f" if file_view else "tab")
+            if maximized:
+                await pilot.press("t")
             preview = app.focused
             assert isinstance(preview, TextArea)
             preview.move_cursor((1, 0))
@@ -4083,6 +4211,7 @@ def test_diff_search_jumps_across_visible_patches_and_working_changes(
                 assert node is not None and node.data is not None
                 assert (node.data.file_path, node.data.patch_name) == (path, patch)
                 assert node.data.is_hunk == (not file_view)
+                assert app.tree_pane.display != maximized
                 assert preview.display and search.has_focus
                 row = preview.cursor_location[0]
                 if file_view and patch is not None:

@@ -188,7 +188,7 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     app.workers = ()
     StgLayersApp.action_workspace_menu(app)
     commands = app._open_command_menu.call_args.args[1]
-    assert "".join(command.key for command in commands) == "rncb/vq"
+    assert "".join(command.key for command in commands) == "rncb/tvq"
     assert [command.key for command in commands if not command.enabled] == ["/"]
     rebase = next(command for command in commands if command.key == "b")
     assert rebase.execute is not None
@@ -204,7 +204,7 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     app._search.active = True
     StgLayersApp.action_workspace_menu(app)
     commands = app._open_command_menu.call_args.args[1]
-    assert [c.key for c in commands if not c.enabled] == ["r", "/", "v"]
+    assert [c.key for c in commands if not c.enabled] == ["r", "/", "t", "v"]
 
 
 @pytest.mark.parametrize(

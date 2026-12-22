@@ -61,7 +61,8 @@ Patch status markers are:
 | **Backslash** | Either pane | Open the Workspace menu for repository-wide commands. |
 | **Space** | Either pane | Open the Selection menu for the current item type. Greyed-out commands are unavailable in the item's current state. |
 | **/** | Either pane | Open [Search](#search) in the status area. |
-| **Tab / Shift+Tab** | Either pane | Move focus between the tree and diff preview. |
+| **t** | Either pane | Hide the tree to give the preview the full width, or show the tree again. |
+| **Tab / Shift+Tab** | Either pane | Move focus between the tree and preview, showing the tree if hidden. |
 | **Up / Down** | Tree | Select the previous / next visible node and update the preview. |
 | **Right** | Expandable tree node | Expand it, or move to its first child if already expanded. |
 | **Right** | Hunk | Focus the diff preview. |
@@ -70,6 +71,12 @@ Patch status markers are:
 Press a menu letter or use **Up / Down** and **Enter**. Press **Escape** to
 go back one level or close the menu. Keys written as **Space → m** are
 pressed in sequence.
+
+With the tree hidden, you can switch between Patch Preview and File View,
+navigate within a patch and search across patches at full width. The tree
+returns when you navigate to a different patch outside search, create a
+patch or refresh manually. Automatic refresh also restores the tree when
+it detects repository changes.
 
 ### Workspace menu
 
@@ -80,6 +87,7 @@ pressed in sequence.
 | **c** | Run `stg clean` to remove empty patches. |
 | **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
 | **/** | Open [Search](#search) in the originating pane. |
+| **t** | Hide or show the tree. |
 | **v** | Open [View Settings](#view-settings). |
 | **q** | Quit. |
 

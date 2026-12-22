@@ -386,7 +386,7 @@ class Search:
         if self._pending_jump is not match:
             return
         self._pending_jump = None
-        self.app._show_tree_item(target.data)
+        self.app._show_tree_item(target.data, from_search=True)
         if isinstance(preview, FilePreview):
             if not preview.display:
                 preview.open_view()
@@ -470,7 +470,7 @@ class Search:
             app._show_selection_title(app.EMPTY_PREVIEW_TITLE)
             origin.preview.load_text("")
         else:
-            app._show_tree_item(origin.shown_item)
+            app._show_tree_item(origin.shown_item, from_search=True)
         if isinstance(origin.preview, FilePreview):
             origin.preview.open_view()
         else:

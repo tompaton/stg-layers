@@ -170,6 +170,7 @@ class StgLayersApp(App[None]):
         Binding("space", "selection_menu", "Selection menu", priority=True),
         Binding("backslash", "workspace_menu", "Workspace menu", key_display="\\"),
         Shortcut.REFRESH.binding("r", "Refresh"),
+        Shortcut.TOGGLE_TREE.binding("t", "Toggle tree"),
         Shortcut.VIEW_SETTINGS.binding("v", "View Settings"),
         Binding("q", "quit", "Quit", show=True),
         Shortcut.START_SEARCH.binding("slash", "Search", priority=True, show=True),
@@ -177,6 +178,7 @@ class StgLayersApp(App[None]):
         Binding("down", "move_search(1)", show=False, priority=True),
         Binding("escape", "cancel_search", show=False, priority=True),
         Binding("tab,shift+tab", "focus_search", show=False, priority=True),
+        Binding("tab,shift+tab", "focus_tree", show=False, priority=True),
     ]
 
     def __init__(self, repository: StackReader, *, config_path: Path | None = None) -> None:
@@ -251,6 +253,10 @@ class StgLayersApp(App[None]):
         return Text(f"Repository {directory} [{branch}]", style="bold")
 
     @property
+    def tree_pane(self) -> Vertical:
+        return self.query_one("#tree-pane", Vertical)
+
+    @property
     def patch_tree(self) -> LayerTree:
         return self.query_one("#patch-tree", LayerTree)
 
@@ -298,7 +304,9 @@ class StgLayersApp(App[None]):
     def on_tree_node_expanded(self, event: Tree.NodeExpanded[TreeItem]) -> None:
         self._request_commit_details(event.node.data)
 
-    def _show_tree_item(self, item: TreeItem | None, *, refreshing: bool = False) -> None:
+    def _show_tree_item(
+        self, item: TreeItem | None, *, refreshing: bool = False, from_search: bool = False
+    ) -> None:
         if item == self._shown_item:
             # Other layers of the same file may have changed.
             if refreshing:
@@ -307,9 +315,20 @@ class StgLayersApp(App[None]):
         if item is None:
             self.file_view.close()
             return
+        if (
+            self._shown_item is not None
+            and item.patch_name != self._shown_item.patch_name
+            and not self._search.active
+            and not from_search
+        ):
+            self.tree_pane.display = True
         same_selection = self._shown_item is not None and item.matches_selection(self._shown_item)
         self._shown_item = item
         self.active_preview.show_item(item, same_selection=same_selection, refreshing=refreshing)
+
+    def action_focus_tree(self) -> None:
+        self.tree_pane.display = True
+        self.patch_tree.focus()
 
     def action_focus_preview(self) -> None:
         self.active_preview.focus()
@@ -322,6 +341,7 @@ class StgLayersApp(App[None]):
                 workspace.CleanStack,
                 workspace.Rebase,
                 workspace.StartSearch,
+                workspace.ToggleTree,
                 workspace.OpenViewSettings,
                 workspace.Quit,
             ),
@@ -386,6 +406,12 @@ class StgLayersApp(App[None]):
                     return Shortcut[name].operation(self).check_binding()
                 case _:
                     return False
+        if action == "focus_tree":
+            return (
+                len(self.screen_stack) == 1
+                and not self._search.active
+                and not self.tree_pane.display
+            )
         if action in {"move_search", "cancel_search", "focus_search"}:
             return self._search.active
         if action in {"workspace_menu", "selection_menu"}:
@@ -452,8 +478,12 @@ class StgLayersApp(App[None]):
         expansion_fallback_path: str | None = None,
         *,
         only_if_changed: bool = False,
+        preserve_layout: bool = False,
         success_status: str | None = None,
     ) -> None:
+        if not only_if_changed and not preserve_layout:
+            self.tree_pane.display = True
+
         async def on_error(_error: RepositoryError) -> None:
             if not only_if_changed:
                 self._loaded_data = None
@@ -492,6 +522,8 @@ class StgLayersApp(App[None]):
                 and history == self._history
             ):
                 return
+            if only_if_changed:
+                self.tree_pane.display = True
             self._loaded_data = data
             self._history = history
             self._commit_details = {
@@ -531,6 +563,7 @@ class StgLayersApp(App[None]):
             preferred_selection=result.selection,
             expansion_fallback_path=result.expansion_fallback_path,
             success_status=result.summary,
+            preserve_layout=True,
         )
 
     async def _refresh_changed_repository(self) -> None:
