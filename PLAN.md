@@ -1,5 +1,7 @@
 # StGit Layer Browser — Design and Development Plan
 
+See the [patch command runner plan](docs/command-runner-plan.md) for implementation phases and progress.
+
 ## Prior art and the workflow gap
 
 [svenaron/stgit-tui](https://github.com/svenaron/stgit-tui) is a small Rust terminal UI for StGit. Its source includes patch and file views, unified-diff hunk parsing, and StGit/Git operations such as `stg series`, `stg files`, `stg show`, and `stg refresh`. That makes it useful prior art for browsing and interaction, but the existence of a patch/file/hunk view is not the workflow goal by itself.

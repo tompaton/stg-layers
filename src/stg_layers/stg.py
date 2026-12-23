@@ -102,6 +102,19 @@ class StGit:
     def series(self, *, descriptions: bool = False) -> list[tuple[str, PatchStatus, str]]:
         return parse_series(self.stg.series(all_patches=True, descriptions=descriptions))
 
+    def series_with_ids(self) -> list[tuple[str, PatchStatus, str]]:
+        patches = []
+        for entry, status, _ in parse_series(self.stg.series_with_ids()):
+            commit, _, name = entry.partition(" ")
+            if not name.strip():
+                raise RepositoryError("Missing patch name in StGit commit listing.")
+            patches.append((name.strip(), status, commit))
+        return patches
+
+    def goto(self, name: str | None) -> None:
+        with self._mutate():
+            self.stg.goto(name)
+
     def show(self, name: str, *, binary: bool = False) -> str:
         return self.stg.show(name, binary=binary)
 

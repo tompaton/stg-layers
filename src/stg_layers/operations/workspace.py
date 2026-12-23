@@ -6,6 +6,7 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
+from stg_layers.command_matrix import MatrixScreen
 from stg_layers.dialogs import NewPatchDialog, RebaseDialog, ViewSettingsDialog
 from stg_layers.errors import RepositoryError
 from stg_layers.settings import ViewSettings
@@ -37,6 +38,24 @@ class Refresh(OutsideSearch):
 
     async def execute(self, item: None) -> None:
         self.app.run_worker(self.app._load_stack(), exclusive=True)
+
+
+class ResultsMatrix(OutsideSearch):
+    key, label = "x", "Run commands…"
+
+    def is_enabled(self, item: None) -> bool:
+        return super().is_enabled(item) and not self.app._repository_busy and not self.app.workers
+
+    async def execute(self, item: None) -> None:
+        app = self.app
+        if not await app._ensure_repository_ready():
+            return
+        async with app._handle_repository_conflict_error():
+            screen = MatrixScreen(
+                app.repository, app._config_path, app.newest_first, app.selected_item
+            )
+            await screen.load_matrix()
+            await app.push_screen(screen, app._on_command_close)
 
 
 class CreatePatch(WorkspaceOperation):

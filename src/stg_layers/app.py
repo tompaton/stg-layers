@@ -61,6 +61,8 @@ class StackReader(MoveRepository, Protocol):
 
     def patch_operation(self, operation: str, patch_name: str | None = None) -> None: ...
 
+    def goto_clean_patch(self, name: str | None) -> None: ...
+
     def clean(self) -> None: ...
 
     def rebase(self, *, fetch: bool, detect_merges: bool) -> None: ...
@@ -325,6 +327,7 @@ class StgLayersApp(App[None]):
                 workspace.CreatePatch,
                 workspace.CleanStack,
                 workspace.Rebase,
+                workspace.ResultsMatrix,
                 workspace.StartSearch,
                 workspace.ToggleTree,
                 workspace.OpenViewSettings,
@@ -334,6 +337,13 @@ class StgLayersApp(App[None]):
             None,
         )
         self._open_command_menu("Workspace commands", entries)
+
+    async def _on_command_close(self, refresh: bool | None) -> None:
+        if self.repository.stack_operation_pending:
+            files = await asyncio.to_thread(self.repository.git.conflicting_files)
+            await self._show_conflict_dialog(files, operation_failed=True)
+        elif refresh:
+            self.run_worker(self._load_stack(only_if_changed=True))
 
     def action_selection_menu(self) -> None:
         item = self.selected_item
@@ -347,6 +357,7 @@ class StgLayersApp(App[None]):
             patches.Unhide,
             patches.CommitPatch,
             history.Uncommit,
+            patches.RunPatchCommand,
         )
         if self.file_view.display:
             operations = (preview.ToggleFileView, preview.DiffStat)

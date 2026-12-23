@@ -103,6 +103,9 @@ class FixtureRepository:
     def refresh_identity(self) -> None:
         pass
 
+    def goto_clean_patch(self, name: str | None) -> None:
+        self.actions.append(("goto", name or "base", None))
+
     def clean(self) -> None:
         self.actions.append(("clean", "", None))
 
@@ -3680,11 +3683,12 @@ def test_selection_menu_uses_tree_and_preview_context() -> None:
                 "h",
                 "H",
                 "c",
+                "x",
                 "d",
                 "s",
             }
             enabled = {command.key for command in menu.commands if command.enabled}
-            assert enabled == {"m", "P", "e", "h", "c", "d", "s"}
+            assert enabled == {"m", "P", "e", "h", "c", "x", "d", "s"}
             await pilot.press("p")
             assert app.screen is menu
             await pilot.press("e")
@@ -4441,7 +4445,11 @@ def test_history_loads_commit_details_on_demand_and_excludes_them_from_search() 
             assert "shift+c" not in app.screen.active_bindings
             await pilot.press("space")
             assert isinstance(app.screen, CommandMenu)
-            assert [command.label for command in app.screen.commands] == ["Uncommit", "Diff stat…"]
+            assert [command.label for command in app.screen.commands] == [
+                "Uncommit",
+                "Run command on stack base…",
+                "Diff stat…",
+            ]
             await pilot.press("s")
             assert isinstance(app.screen, DiffStatDialog)
             assert [file.path for file in app.screen.files] == ["src/history-only.txt"]

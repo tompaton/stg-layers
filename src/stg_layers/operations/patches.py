@@ -3,6 +3,8 @@
 import asyncio
 from typing import TYPE_CHECKING, ClassVar, Literal
 
+from stg_layers.command_screen import CommandScreen
+from stg_layers.command_stack import CommandStack
 from stg_layers.dialogs import DeletePatchDialog, PatchMessageDialog
 from stg_layers.models import Patch, PatchStatus, TreeItem
 from stg_layers.mover import MoveController
@@ -50,6 +52,38 @@ class PatchOperation(SelectionOperation):
             return None
         # Waiting for a refresh can change the stack or remove the selected patch.
         return self._eligible_patch(item)
+
+
+class RunPatchCommand(PatchOperation):
+    key, label = "x", "Run command on patch…"
+    allowed_statuses = (PatchStatus.APPLIED, PatchStatus.CURRENT)
+
+    def is_applicable(self, item: TreeItem) -> bool:
+        if item.is_commit:
+            history = self.app._history
+            return bool(history and item.commit_id == history[0].oid)
+        return super().is_applicable(item)
+
+    def is_enabled(self, item: TreeItem) -> bool:
+        return item.is_commit or super().is_enabled(item)
+
+    def label_for(self, item: TreeItem) -> str:
+        return "Run command on stack base…" if item.is_commit else self.label
+
+    async def execute(self, item: TreeItem) -> None:
+        app = self.app
+        if app._repository_busy or app.workers or not await app._ensure_repository_ready():
+            return
+
+        async with app._handle_repository_conflict_error():
+            stack = await asyncio.to_thread(
+                CommandStack,
+                app.repository,
+                app._config_path,
+                item.patch_name,
+                base_commit=item.commit_id,
+            )
+            await app.push_screen(CommandScreen(stack), app._on_command_close)
 
 
 class StackOperation(PatchOperation):

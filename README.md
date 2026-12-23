@@ -86,6 +86,7 @@ it detects repository changes.
 | **n** | Edit the new patch message and choose which changes to include. |
 | **c** | Run `stg clean` to remove empty patches. |
 | **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
+| **x** | Run commands and review saved output in the [results matrix](#results-matrix). |
 | **/** | Open [Search](#search) in the originating pane. |
 | **t** | Hide or show the tree. |
 | **v** | Open [View Settings](#view-settings). |
@@ -94,6 +95,195 @@ it detects repository changes.
 The new patch editor includes staged changes by default when available.
 Unstaged changes are selected by default only when there are no staged changes.
 Leave both unchecked to create an empty patch.
+
+### Run a shell command
+
+Select an applied patch or the top commit in History and press **Space → x**.
+The top commit is the stack base. Select it to test without any patches
+applied, even when the stack is empty. The dialog shows the base commit ID.
+This runs against the local base, which may differ from `origin/main`.
+
+Enter a command such as `pytest -q` and press **Enter** or choose **Run**.
+Commands run in the repository root in a non-interactive shell with your
+usual permissions.
+
+For an earlier patch or the stack base, **Run** saves your stack position
+and pops the patches above the selection. A successful command returns to
+the original patch if the working tree is clean and the branch and stack are
+unchanged. A failed or cancelled command leaves the stack at the selected
+position for inspection.
+
+Choose **Restore** to return to the saved position, or **Keep position** to
+forget it without moving the stack. Closing the dialog leaves the choice
+available through **Space → x** on an applied patch or the stack base, even
+after restarting the app. Resolve any local changes first. If the branch,
+patch order or patch commits changed, the app blocks restoration. You can
+still keep your current position.
+
+The index and working tree must be clean, including untracked files.
+Ignored files are allowed. The app checks before each run and leaves any
+changes the command makes in place.
+
+The dialog shows combined standard output and error as they arrive, keeping
+the latest 10,000 lines. Scroll to review output. **Escape** cancels a running
+command. Once it finishes, the dialog shows the exit status and elapsed time.
+Run another command or press **Escape** to close and refresh the repository.
+
+#### Saved results
+
+Press **Ctrl+R** in the runner to see results for the selected patch or stack
+base on the current branch. **Up / Down** previews each command's output,
+exit status, duration, local start time and commit ID. **Tab** focuses the
+output for scrolling. You can browse with local changes present. Viewing
+results never moves the stack or runs a command.
+
+- Press **Enter** or choose **Use command** to load the original command and
+  output. **Run** always executes it again, even when the result is current.
+- To clear the highlighted result, press **Delete** twice or choose
+  **Clear result** and confirm. This leaves the command library unchanged.
+- Press **Escape** to return to the runner.
+
+The runner keeps the most recent run of each exact command, including
+failures and cancellations. Editing the command text creates a separate
+entry on the next run. **Stale** marks results whose commit ID has changed
+or whose command text is no longer in the library. Editing a patch can
+invalidate results on all patches above it. Changes outside Git, including
+installed dependencies and ignored build products, can affect results
+without marking them stale.
+
+The full combined output is stored locally in an unencrypted SQLite file
+under `command-results` beside `config.toml`, one file per repository root.
+The runner shows the latest 10,000 lines. Use **Ctrl+R** for the full output.
+Avoid commands that print secrets.
+
+#### Command library
+
+After a command finishes, the runner saves its text in the project's library,
+including failed and cancelled commands. Running the same command again
+keeps its name and position. **Commands are saved in plain text.** Use
+environment variables for secrets.
+
+Choose **Library** or press **Ctrl+O** in the runner. Select a command with
+**Up / Down** and press **Enter** or choose **Use** to load it into the input.
+The runner also displays any saved result for that command. Review or edit
+the text, then press **Enter** to run it. Running a modified
+command adds a separate entry. Choose **Edit** in the library to update an
+existing entry instead.
+
+Use **New**, **Edit** and **Delete** to manage entries. Use **Ctrl+Up / Down**
+or the arrow buttons to change the order. **Escape** closes the library.
+
+The library shows its TOML file path. Each repository root has its own file
+in the `commands` directory beside `config.toml`, shared across branches.
+The library and recovery files use the repository's absolute path with
+slashes replaced by hyphens. For `/home/tom/dev/stg-layers`, the files are
+`commands/home-tom-dev-stg-layers.toml` and
+`command-recovery/home-tom-dev-stg-layers.toml`. Long or conflicting names
+get a short hash suffix.
+
+The library is created on the first save. For example, it might contain
+
+```toml
+[[commands]]
+name = "Quick tests"
+command = "pytest -q"
+
+[[commands]]
+name = "Type check"
+command = "ty check"
+
+[[commands]]
+name = "TODOs"
+command = "git grep -n TODO -- src"
+success_codes = [0, 1]
+summary = "{lines} TODO lines"
+```
+
+Each entry needs a unique, single-line command. The optional name defaults
+to the command text. Reopen the library to see external edits. Editing,
+deleting or reordering entries in the UI rewrites the TOML and removes
+comments. If the file is invalid, the runner reports the problem and leaves
+it untouched. You can still run commands.
+
+**Success codes** defaults to `0`. Enter comma-separated codes from 0 to 255
+in the editor or set `success_codes` in TOML. The example accepts both
+matches (0) and no matches (1). These codes determine when to restore the
+stack, when a batch stops on failure and which results count as current
+passes. Cancellation always stops a batch.
+
+**Cell summary** replaces **Pass** for successful runs. Use plain text or
+combine any of these fields in `summary`.
+
+| Field | Value |
+| --- | --- |
+| `{first}`, `{last}` | First or last non-blank output line |
+| `{lines}` | Number of output lines, including blank lines |
+| `{exit}` | Actual exit code |
+| `{duration}` | Elapsed time, e.g. `1.2s` |
+
+Output includes both standard output and errors. Use `{{` and `}}` for
+literal braces. Empty summaries show **Pass**. The matrix truncates long
+summaries to 24 columns. Editing either setting updates the interpretation
+of saved results without running the command again.
+
+### Results matrix
+
+Press **Backslash → x** to compare saved command results across the stack.
+Rows follow the tree's display order and include the stack base. Columns
+follow the command library order. Press **Ctrl+O** to add, edit or reorder
+commands. Selecting a command in the library focuses its column.
+
+Use the **arrow keys** to select a cell. The lower pane shows the exact
+command, commit, start time, duration, exit status and saved output where
+available. **Tab** moves focus between the grid and the scrollable output.
+You can browse with a dirty working tree, including results on unapplied
+and hidden patches.
+
+A dot means the command has no saved result. **Stale** means the saved
+commit differs from the current one. Other cells show **Pass** or the configured summary, **Fail**
+with the exit code, or **Cancelled**. Commands removed from the library
+are still available through [saved results](#saved-results).
+
+With the grid focused, press **Enter** to run just the selected cell.
+The cell shows **Queued** while the app checks the repository and prepares
+the stack, then **Running** while output streams below. The same
+[execution and recovery rules](#run-a-shell-command) apply. Only applied
+patches and the stack base can run commands. Commands and output are
+saved locally in plain text.
+
+**Escape** cancels a running command or closes the matrix when idle.
+Press **r** to restore a saved stack position when offered.
+
+#### Run a batch
+
+In the matrix, press **b** to choose a batch. Review the run count, then
+choose **Run batch** or press **Ctrl+Enter**.
+
+| Scope | What runs |
+| --- | --- |
+| Row | Every library command on the selected patch or stack base. |
+| Column | The selected command on each applied patch. |
+| All | Every library command on each applied patch. |
+| Marked rectangle | The commands and runnable positions inside the marked area. |
+
+To mark a rectangle, press **Space** on one corner, move to the opposite
+corner with the arrow keys and press **Enter**. **Escape** clears the mark.
+Unapplied and hidden patches are excluded. For a column or the whole stack,
+check **Include stack base** to run there first. If no patches are applied,
+the base is the only runnable position.
+
+Batches visit patches oldest first regardless of display order. At each
+position they run commands in library order, saving each result as it
+finishes. **Skip current passes** skips only successful results for the
+same command text and commit. Failed, cancelled, stale and missing results
+still run.
+
+By default a failure stops the batch at that patch. **Continue after clean
+failures** lets later commands run if the repository is still clean and
+the stack is unchanged. Local edits or unexpected stack changes always
+stop the batch. Press **Escape** to cancel. Unrun cells keep their previous
+results. A completed batch returns to its starting position when safe.
+After a stop, press **r** to restore the saved position when offered.
 
 ### Selection menu
 
@@ -160,6 +350,7 @@ These commands apply when the **tree** is focused.
 
 | Key | Selected item | Action |
 | --- | --- | --- |
+| **Space → x** | Applied patch or top history commit | [Run a shell command](#run-a-shell-command) at this position. |
 | **Space → e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
 | **Space → p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
 | **Space → Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |

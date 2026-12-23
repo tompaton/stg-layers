@@ -31,6 +31,14 @@ class StgCommands:
             "stg", "series", *(option for option, enabled in options.items() if enabled)
         )
 
+    def series_with_ids(self) -> str:
+        return self.run("stg", "series", "--all", "--commit-id")
+
+    def goto(self, name: str | None) -> str:
+        if name is None:
+            return self.run("stg", "pop", "--all")
+        return self.run("stg", "goto", self._patch_ref(name))
+
     def base_commit(self) -> str:
         return self.run("stg", "id", "{base}").strip()
 

@@ -46,13 +46,18 @@ def save_tree_expansion(path: Path, expansion: TreeExpansion) -> None:
         f"{json.dumps(json.dumps(key))} = {str(expanded).lower()}\n"
         for key, expanded in expansion.items()
     )
-    _save_toml(path, contents)
+    save_toml(path, contents)
 
 
-def _save_toml(path: Path, contents: str) -> None:
+def toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def save_toml(path: Path, contents: str, *, mode: int = 0o666) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=path.parent) as directory:
         temporary_path = Path(directory) / path.name
+        temporary_path.touch(mode=mode)
         temporary_path.write_text(contents, encoding="utf-8")
         temporary_path.replace(path)
 
@@ -91,4 +96,4 @@ class ViewSettings:
         contents = "[view]\n" + "".join(
             f"{key} = {str(value).lower()}\n" for key, value in asdict(self).items()
         )
-        _save_toml(path, contents)
+        save_toml(path, contents)

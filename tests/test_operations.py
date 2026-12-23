@@ -37,8 +37,8 @@ def test_invalid_operation_shortcuts_are_disabled(parameters: tuple[object, ...]
     [
         (PatchStatus.HIDDEN, "meHds"),
         (PatchStatus.UNAPPLIED, "mpehcds"),
-        (PatchStatus.CURRENT, "mPehcds"),
-        (PatchStatus.APPLIED, "mPehcds"),
+        (PatchStatus.CURRENT, "mPehcxds"),
+        (PatchStatus.APPLIED, "mPehcxds"),
     ],
 )
 def test_patch_menu_and_bindings_share_status_rules(status: PatchStatus, enabled: str) -> None:
@@ -50,7 +50,7 @@ def test_patch_menu_and_bindings_share_status_rules(status: PatchStatus, enabled
     app.patches = (patch,)
 
     commands = selection_menu(app, item)
-    assert "".join(command.key for command in commands) == "mpPehHcds"
+    assert "".join(command.key for command in commands) == "mpPehHcxds"
     assert "".join(command.key for command in commands if command.enabled) == enabled
     bindings = {"m": Shortcut.MOVE_TO, "e": Shortcut.EDIT_PATCH, "d": Shortcut.DELETE_PATCH}
     for command in commands:
@@ -156,6 +156,16 @@ def test_push_rechecks_patch_after_waiting_for_refresh(refreshed: Patch | None) 
     app._handle_repository_conflict_error.assert_not_called()
 
 
+def test_run_command_only_on_top_history_commit() -> None:
+    app = Mock(spec=StgLayersApp)
+    app.file_view.display = False
+    app._history = (Commit("abc", "Base"), Commit("def", "Older"))
+    for commit in app._history:
+        item = TreeItem("Commit", "", commit_id=commit.oid)
+        keys = {command.key for command in selection_menu(app, item) if command.enabled}
+        assert ("x" in keys) == (commit.oid == "abc")
+
+
 def test_uncommit_rechecks_latest_commit_after_waiting_for_refresh() -> None:
     app = Mock(spec=StgLayersApp)
     app.file_view.display = False
@@ -184,8 +194,9 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     app.workers = ()
     StgLayersApp.action_workspace_menu(app)
     commands = app._open_command_menu.call_args.args[1]
-    assert "".join(command.key for command in commands) == "rncb/tvq"
-    assert [command.key for command in commands if not command.enabled] == ["/"]
+    assert "".join(command.key for command in commands) == "rncbx/tvq"
+    assert next(command.label for command in commands if command.key == "x") == "Run commands…"
+    assert [command.key for command in commands if not command.enabled] == ["x", "/"]
     rebase = next(command for command in commands if command.key == "b")
     asyncio.run(rebase.execute())
     app.push_screen.assert_called_once()
@@ -199,7 +210,7 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     app._search.active = True
     StgLayersApp.action_workspace_menu(app)
     commands = app._open_command_menu.call_args.args[1]
-    assert [c.key for c in commands if not c.enabled] == ["r", "/", "t", "v"]
+    assert [c.key for c in commands if not c.enabled] == ["r", "x", "/", "t", "v"]
 
 
 @pytest.mark.parametrize(
@@ -211,7 +222,7 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
         (TreeItem("Group", "", change_area="unstaged"), "mads", "s"),
         (TreeItem("Dir", "", directory_path="src", change_area="unstaged"), "ads", "s"),
         (TreeItem("File", "", file_path="a", change_area="unstaged"), "mafds", "mafods"),
-        (TreeItem.for_patch_selection("p"), "mpPehHcds", "mpPehHconds"),
+        (TreeItem.for_patch_selection("p"), "mpPehHcxds", "mpPehHcxonds"),
         (TreeItem("File", "", file_path="a", change_area="staged"), "mafs", "mafonds"),
         (TreeItem("Hunk", "", file_path="a", hunk_index=0, patch_name="p"), "mfs", "mfonds"),
     ],

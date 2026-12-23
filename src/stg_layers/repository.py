@@ -145,11 +145,14 @@ class StGitRepository:
         operation: Callable[[StGit], _T],
         *,
         transform_stash: Callable[[str | None], str] | None = None,
+        require_clean: bool = False,
     ) -> _T:
         # A move may change which edits remain local. Restore a derived snapshot
         # on success, but retain the original stash for rollback and conflict Undo.
         self._ensure_patch_stack_is_safe()
-        stash_commit = self._stash_current_changes()
+        if require_clean and self.git.has_local_changes():
+            raise RepositoryError("Stack navigation requires a clean working tree and index.")
+        stash_commit = None if require_clean else self._stash_current_changes()
         undo_count = 0
 
         def record_mutation(steps: int, error: RepositoryError | None) -> None:
@@ -479,6 +482,9 @@ class StGitRepository:
 
         for popped_name in popped_patches:
             stg.push(popped_name, set_tree=True)
+
+    def goto_clean_patch(self, name: str | None) -> None:
+        self._run_stack_transaction(lambda stg: stg.goto(name), require_clean=True)
 
     def clean(self) -> None:
         self._run_stack_transaction(StGit.clean)
