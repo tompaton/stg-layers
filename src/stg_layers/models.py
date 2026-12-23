@@ -112,6 +112,7 @@ class Commit:
     oid: str
     subject: str
     decorations: str = ""
+    stash_ref: str | None = None
 
 
 @dataclass(frozen=True)
@@ -132,6 +133,7 @@ class TreeItem:
     directory_path: str | None = None
     name_span: tuple[int, int] | None = None
     commit_id: str | None = None
+    stash_ref: str | None = None
     commit_header: str = ""
     file_change: FileChange | None = field(default=None, compare=False, repr=False)
 

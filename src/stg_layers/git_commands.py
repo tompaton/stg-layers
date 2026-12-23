@@ -140,11 +140,18 @@ class GitCommands:
         *,
         ref: str | None = None,
         include_untracked: bool = False,
+        staged: bool = False,
+        keep_index: bool = False,
         index: bool = False,
         message: str | None = None,
         format: str | None = None,
     ) -> str:
-        options = {"--include-untracked": include_untracked, "--index": index}
+        options = {
+            "--include-untracked": include_untracked,
+            "--index": index,
+            "--staged": staged,
+            "--keep-index": keep_index,
+        }
         return self.run(
             "git",
             "stash",

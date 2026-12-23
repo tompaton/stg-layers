@@ -107,6 +107,7 @@ class LayerTree(Tree[TreeItem]):
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
         history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
+        stashes: tuple[tuple[Commit, CommitDetails | None], ...] = (),
         saved_expansion: TreeExpansion | None = None,
         restore_cursor: bool = True,
     ) -> None:
@@ -126,6 +127,7 @@ class LayerTree(Tree[TreeItem]):
             preferred_selection=preferred_selection,
             expansion_fallback_path=expansion_fallback_path,
             history=history,
+            stashes=stashes,
             saved_expansion=self._remembered_expansion,
         )
         if state.selection is not None or state.expansion_states:

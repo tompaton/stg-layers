@@ -20,7 +20,7 @@ from stg_layers.errors import RepositoryError
 from stg_layers.file_preview import FilePreview
 from stg_layers.models import Commit, CommitDetails, FileChange, FileConflict, Patch, TreeItem
 from stg_layers.mover import MoveNotPerformed, MoveRepository, MoveResult
-from stg_layers.operations import Shortcut, changes, history, patches, preview, workspace
+from stg_layers.operations import Shortcut, changes, history, patches, preview, stashes, workspace
 from stg_layers.operations.base import commands
 from stg_layers.partial_diff import HunkLineSelection
 from stg_layers.refresh import locate
@@ -183,6 +183,7 @@ class StgLayersApp(App[None]):
         self._shown_item: TreeItem | None = None
         self._search = Search(self)
         self._history: tuple[Commit, ...] = ()
+        self._stashes: tuple[Commit, ...] = ()
         self._commit_details: dict[str, CommitDetails] = {}
         self._loading_commits: dict[str, Worker[None]] = {}
         self._loaded_identity: tuple[str | None, str | None] | None = None
@@ -325,6 +326,7 @@ class StgLayersApp(App[None]):
             (
                 workspace.Refresh,
                 workspace.CreatePatch,
+                stashes.CreateStash,
                 workspace.CleanStack,
                 workspace.Rebase,
                 workspace.ResultsMatrix,
@@ -357,6 +359,9 @@ class StgLayersApp(App[None]):
             patches.Unhide,
             patches.CommitPatch,
             history.Uncommit,
+            stashes.ApplyStash,
+            stashes.PopStash,
+            stashes.DropStash,
             patches.RunPatchCommand,
         )
         if self.file_view.display:
@@ -498,11 +503,12 @@ class StgLayersApp(App[None]):
             self._conflict_locked = False
             if not only_if_changed and success_status is None:
                 self._show_status("Loading patch stack and working changes...")
-            patches, staged, unstaged, history, _ = await asyncio.gather(
+            patches, staged, unstaged, history, saved_stashes, _ = await asyncio.gather(
                 asyncio.to_thread(self.repository.stg.load_stack),
                 asyncio.to_thread(self.repository.git.load_staged_changes),
                 asyncio.to_thread(self.repository.git.load_unstaged_changes),
                 asyncio.to_thread(self.repository.load_history),
+                asyncio.to_thread(self.repository.git.list_stashes),
                 asyncio.to_thread(self.repository.refresh_identity),
             )
             data = patches, staged, unstaged
@@ -517,15 +523,17 @@ class StgLayersApp(App[None]):
                 )
                 and identity == self._loaded_identity
                 and history == self._history
+                and saved_stashes == self._stashes
             ):
                 return
             if only_if_changed:
                 self.tree_pane.display = True
             self._loaded_data = data
             self._history = history
+            self._stashes = saved_stashes
             self._commit_details = {
                 commit.oid: self._commit_details[commit.oid]
-                for commit in history
+                for commit in (*history, *saved_stashes)
                 if commit.oid in self._commit_details
             }
             self._loaded_identity = identity
@@ -541,7 +549,8 @@ class StgLayersApp(App[None]):
                 omitted_patch_statuses=self._view_settings.omitted_patch_statuses,
                 preferred_selection=preferred_selection,
                 expansion_fallback_path=expansion_fallback_path,
-                history=self._history_entries(),
+                history=self._commit_entries(self._history),
+                stashes=self._commit_entries(self._stashes),
                 saved_expansion=self._load_tree_state(),
                 restore_cursor=not only_if_changed,
             )
@@ -620,10 +629,12 @@ class StgLayersApp(App[None]):
         self._tree_state_path = path
         return load_tree_expansion(path)
 
-    # Commit history
+    # Commit history and stashes
 
-    def _history_entries(self) -> tuple[tuple[Commit, CommitDetails | None], ...]:
-        return tuple((commit, self._commit_details.get(commit.oid)) for commit in self._history)
+    def _commit_entries(
+        self, commits: tuple[Commit, ...]
+    ) -> tuple[tuple[Commit, CommitDetails | None], ...]:
+        return tuple((commit, self._commit_details.get(commit.oid)) for commit in commits)
 
     def _request_commit_details(self, item: TreeItem | None) -> Worker[None] | None:
         if item is None or not item.is_commit:
@@ -634,13 +645,16 @@ class StgLayersApp(App[None]):
             return None
         if oid not in self._loading_commits:
             self._loading_commits[oid] = self.run_worker(
-                self._load_commit_details(oid), group="commit-details"
+                self._load_commit_details(oid, stash=item.stash_ref is not None),
+                group="commit-details",
             )
         return self._loading_commits[oid]
 
-    async def _load_commit_details(self, oid: str) -> None:
+    async def _load_commit_details(self, oid: str, *, stash: bool) -> None:
         try:
-            details = await asyncio.to_thread(self.repository.git.commit_details, oid)
+            git = self.repository.git
+            loader = git.stash_details if stash else git.commit_details
+            details = await asyncio.to_thread(loader, oid)
         except RepositoryError as error:
             self._show_status(f"Could not load commit {oid[:12]}: {error}")
             return
@@ -648,15 +662,9 @@ class StgLayersApp(App[None]):
             self._loading_commits.pop(oid, None)
 
         tree = self.patch_tree
-        node = next(
-            (
-                node
-                for node in walk_nodes(tree.root)
-                if node.data is not None and node.data.is_commit and node.data.commit_id == oid
-            ),
-            None,
-        )
-        if node is not None:
+        for node in walk_nodes(tree.root):
+            if node.data is None or not node.data.is_commit or node.data.commit_id != oid:
+                continue
             self._commit_details[oid] = details
             TreeBuilder.set_commit_details(node, details)
             tree.restore_descendant_expansion(node)

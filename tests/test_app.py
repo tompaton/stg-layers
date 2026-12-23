@@ -116,6 +116,9 @@ class FixtureRepository:
     def rebase(self, *, fetch: bool, detect_merges: bool) -> None:
         self.actions.append(("rebase", str(fetch), int(detect_merges)))
 
+    def list_stashes(self) -> tuple[Commit, ...]:
+        return ()
+
     def load_history(self) -> tuple[Commit, ...]:
         return ()
 
@@ -6136,5 +6139,147 @@ def test_move_target_without_patches_selects_other_working_area(source_index: in
             options = dialog.query_one("#move-targets", OptionList)
             assert options.get_option_at_index(source_index).disabled
             assert options.highlighted == 1 - source_index
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("pop", [False, True])
+def test_stash_changes_and_restore(line_repository: StGitRepository, pop: bool) -> None:
+    repo = line_repository
+    repo.git.stage_files(("other.txt",))
+    new = repo.root / "new.txt"
+    new.write_text("untracked work\n")
+
+    async def run_app() -> None:
+        app = StgLayersApp(repo)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("backslash", "s")
+            app.screen.query_one("#stash-message", Input).value = "TODO [work]"
+            await pilot.click("#confirm-stash")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not repo.git.has_local_changes()
+            tree = app.patch_tree
+            group = tree.root.children[-1]
+            assert str(group.label) == "Stashed changes"
+            stash = group.children[0]
+            assert "stash@{0}" in str(stash.label)
+            assert "TODO [work]" in str(stash.label)
+            assert not stash.children
+            tree.reveal_selection(stash)
+            stash.expand()
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert stash.data and "untracked work" in stash.data.diff_text
+            assert {n.data.file_path for n in walk_nodes(stash) if n.data and n.data.is_hunk} == {
+                "new.txt",
+                "src/tracked.txt",
+                "other.txt",
+            }
+            await pilot.press("space")
+            assert isinstance(app.screen, CommandMenu)
+            assert [c.key for c in app.screen.commands] == ["a", "p", "d", "s"]
+            await pilot.press("p" if pop else "a")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert new.read_text() == "untracked work\n"
+            assert [f.path for f in repo.git.load_staged_changes()] == ["other.txt"]
+            assert "new 10" in (repo.root / "src/tracked.txt").read_text()
+            assert len(repo.git.list_stashes()) == (0 if pop else 1)
+            if not pop:
+                await pilot.press("space", "d", "escape")
+                assert len(repo.git.list_stashes()) == 1
+                await pilot.press("space", "d")
+                await pilot.click("#confirm-delete")
+                await app.workers.wait_for_complete()
+                assert not repo.git.list_stashes()
+                assert new.exists()
+
+    asyncio.run(run_app())
+
+
+def test_stash_staged_only_and_guard_against_renumbering(line_repository: StGitRepository) -> None:
+    repo = line_repository
+    repo.git.stage_files(("other.txt",))
+    new = repo.root / "new.txt"
+    new.write_text("untracked\n")
+
+    async def run_app() -> None:
+        app = StgLayersApp(repo)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("backslash", "s")
+            await pilot.click("#stash-staged")
+            assert app.screen.query_one("#stash-untracked", Checkbox).disabled
+            assert app.screen.query_one("#stash-keep-index", Checkbox).disabled
+            await pilot.click("#confirm-stash")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not repo.git.load_staged_changes()
+            assert new.exists()
+            assert "new 10" in (repo.root / "src/tracked.txt").read_text()
+            tree = app.patch_tree
+            tree.reveal_selection(tree.root.children[-1].children[0])
+            await pilot.pause()
+            await pilot.press("space", "d")
+            repo.commands.run("git", "stash", "push", "-u", "-m", "added externally")
+            await pilot.click("#confirm-delete")
+            await app.workers.wait_for_complete()
+            assert len(repo.git.list_stashes()) == 2
+            assert len(tree.root.children[-1].children) == 2
+
+    asyncio.run(run_app())
+
+
+def test_stash_keep_index_and_external_refresh(line_repository: StGitRepository) -> None:
+    repo = line_repository
+    repo.git.stage_files(("other.txt",))
+    new = repo.root / "new.txt"
+    new.write_text("untracked\n")
+
+    async def run_app() -> None:
+        app = StgLayersApp(repo)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            await pilot.press("backslash", "s", "escape")
+            assert not repo.git.list_stashes()
+            await pilot.press("backslash", "s")
+            await pilot.click("#stash-keep-index")
+            await pilot.click("#stash-untracked")
+            await pilot.click("#confirm-stash")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert [f.path for f in repo.git.load_staged_changes()] == ["other.txt"]
+            assert [f.path for f in repo.git.load_unstaged_changes()] == ["new.txt"]
+            assert len(repo.git.list_stashes()) == 1
+            repo.commands.run("git", "stash", "drop")
+            await app._refresh_changed_repository()
+            assert str(app.patch_tree.root.children[-1].label) == "History"
+
+    asyncio.run(run_app())
+
+
+def test_failed_pop_retains_stash(line_repository: StGitRepository) -> None:
+    repo = line_repository
+    repo.commands.run("git", "stash", "push")
+    saved = repo.git.list_stashes()
+    path = repo.root / "other.txt"
+    path.write_text("local changes\n")
+
+    async def run_app() -> None:
+        app = StgLayersApp(repo)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            tree = app.patch_tree
+            tree.reveal_selection(tree.root.children[-1].children[0])
+            await pilot.pause()
+            await pilot.press("space", "p")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert "Error:" in str(app.query_one("#status", Static).content)
+            assert repo.git.list_stashes() == saved
+            assert path.read_text() == "local changes\n"
 
     asyncio.run(run_app())

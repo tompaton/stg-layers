@@ -398,6 +398,50 @@ class Git:
             raise RepositoryError(f"No changes remain for {selection.path!r}.")
         return file
 
+    def list_stashes(self) -> tuple[Commit, ...]:
+        output = self.git.stash("list", format="%H%x00%gd%x00%gs")
+        stashes = []
+        for line in output.split("\n"):
+            if line:
+                oid, ref, subject = line.split("\0", 2)
+                stashes.append(Commit(oid, subject, stash_ref=ref))
+        return tuple(stashes)
+
+    def stash_details(self, oid: str) -> CommitDetails:
+        # A first-parent diff alone misses the stash's untracked files.
+        header = self._run("git", "show", "--no-patch", f"--format={COMMIT_SHOW_FORMAT}", oid, "--")
+        diff = self._run(
+            "git",
+            "stash",
+            "show",
+            "--patch",
+            "--include-untracked",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            oid,
+        )
+        return parse_commit_details(oid, header + diff)
+
+    def push_stash(
+        self, *, staged: bool, include_untracked: bool, keep_index: bool, message: str | None
+    ) -> str:
+        return self.git.stash(
+            "push",
+            staged=staged,
+            include_untracked=include_untracked,
+            keep_index=keep_index,
+            message=message,
+        ).strip()
+
+    def check_stash(self, ref: str, oid: str) -> None:
+        if self.git.rev_parse(ref, allow_missing=True) != oid:
+            raise RepositoryError("The stash list changed. Select the stash again.")
+
+    def drop_selected_stash(self, ref: str, oid: str) -> None:
+        self.check_stash(ref, oid)
+        self.git.stash("drop", ref=ref)
+
     def stash(self) -> str | None:
         if not self.has_local_changes():
             return None

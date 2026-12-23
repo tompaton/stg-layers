@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from rich.text import Text
 from textual import on
@@ -7,7 +8,16 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, OptionList, RadioButton, RadioSet, Static, TextArea
+from textual.widgets import (
+    Button,
+    Checkbox,
+    Input,
+    OptionList,
+    RadioButton,
+    RadioSet,
+    Static,
+    TextArea,
+)
 from textual.widgets.option_list import Option
 
 from stg_layers.change_moves import MoveTarget
@@ -566,3 +576,55 @@ class MoveTargetDialog(ModalScreen[MoveTarget | None]):
         index = self.query_one("#move-targets", OptionList).highlighted
         if index is not None and self.targets[index] != self.source:
             self.dismiss(self.targets[index])
+
+
+@dataclass(frozen=True)
+class StashOptions:
+    message: str | None
+    staged: bool
+    include_untracked: bool
+    keep_index: bool
+
+
+class StashDialog(ModalScreen[StashOptions | None]):
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    DEFAULT_CSS = """
+    StashDialog { align: center middle; }
+    #stash-dialog {
+        width: 68; max-width: 95%; height: auto; max-height: 95%;
+        border: round $primary; background: $surface; padding: 1 2;
+    }
+    #stash-actions { height: auto; align-horizontal: right; }
+    """
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="stash-dialog", can_focus=False):
+            yield Static("Stash changes")
+            yield Input(placeholder="Optional message", id="stash-message")
+            yield Checkbox("Staged changes only", id="stash-staged")
+            yield Checkbox("Include untracked files", value=True, id="stash-untracked")
+            yield Checkbox("Keep staged changes in the index", id="stash-keep-index")
+            with Horizontal(id="stash-actions"):
+                yield Button("Cancel", id="cancel-stash")
+                yield Button("Stash", id="confirm-stash", variant="primary")
+
+    @on(Checkbox.Changed, "#stash-staged")
+    def staged_changed(self, event: Checkbox.Changed) -> None:
+        for selector in ("#stash-untracked", "#stash-keep-index"):
+            self.query_one(selector, Checkbox).disabled = event.value
+
+    @on(Button.Pressed, "#confirm-stash")
+    def confirm(self) -> None:
+        staged = self.query_one("#stash-staged", Checkbox).value
+        self.dismiss(
+            StashOptions(
+                self.query_one("#stash-message", Input).value.strip() or None,
+                staged,
+                not staged and self.query_one("#stash-untracked", Checkbox).value,
+                not staged and self.query_one("#stash-keep-index", Checkbox).value,
+            )
+        )
+
+    @on(Button.Pressed, "#cancel-stash")
+    def action_cancel(self) -> None:
+        self.dismiss(None)

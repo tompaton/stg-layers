@@ -46,6 +46,7 @@ class TreeBuilder:
         preferred_selection: TreeItem | None = None,
         expansion_fallback_path: str | None = None,
         history: tuple[tuple[Commit, CommitDetails | None], ...] = (),
+        stashes: tuple[tuple[Commit, CommitDetails | None], ...] = (),
         saved_expansion: TreeExpansion | None = None,
     ) -> TreeBuildState:
         tree = self.tree
@@ -77,6 +78,18 @@ class TreeBuilder:
             self.add_patch_stack(tree.root, ordered_patches, omitted_patch_statuses)
             self.add_change_group(tree.root, "staged", staged)
             self.add_change_group(tree.root, "unstaged", unstaged)
+
+        if stashes:
+            group = tree.root.add(
+                Text("Stashed changes", style="bold cyan"), data=TreeItem("Stashed changes", "")
+            )
+            for stash, details in stashes:
+                label = Text(stash.stash_ref or "", style="cyan")
+                label.append(f": {stash.subject}", style="bold")
+                item = TreeItem(label.plain, "", commit_id=stash.oid, stash_ref=stash.stash_ref)
+                node = group.add(label, data=item)
+                if details is not None:
+                    self.set_commit_details(node, details)
 
         nodes = walk_nodes(tree.root)
         expansion_states = self._tree_expansion_states(

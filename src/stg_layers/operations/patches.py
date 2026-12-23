@@ -59,6 +59,8 @@ class RunPatchCommand(PatchOperation):
     allowed_statuses = (PatchStatus.APPLIED, PatchStatus.CURRENT)
 
     def is_applicable(self, item: TreeItem) -> bool:
+        if item.stash_ref is not None:
+            return False
         if item.is_commit:
             history = self.app._history
             return bool(history and item.commit_id == history[0].oid)

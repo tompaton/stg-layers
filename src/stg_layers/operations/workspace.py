@@ -232,7 +232,8 @@ class OpenViewSettings(OutsideSearch):
                 *self.app._loaded_data,
                 newest_first=self.app.newest_first,
                 omitted_patch_statuses=settings.omitted_patch_statuses,
-                history=self.app._history_entries(),
+                history=self.app._commit_entries(self.app._history),
+                stashes=self.app._commit_entries(self.app._stashes),
             )
             order = "newest first" if self.app.newest_first else "oldest first"
             self.app._show_status(f"Showing {order}.")

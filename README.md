@@ -33,13 +33,16 @@ remote URL, preferring `origin`.
 | Change group | All staged or unstaged files, including files in collapsed directories. Non-ignored untracked files appear as unstaged additions. |
 | Patch | Expands into directories, files, and hunks. Labels show `[status patch-id] title`. |
 | History | Shows up to 50 Git commits beneath the patch stack, with abbreviated IDs, Git ref labels, and subjects. |
+| Stashed changes | Lists Git stashes newest first, including the stash reference and message. |
 | Directory | Contains all descendant files. Directory chains without intermediate files are combined, e.g. `src/stg_layers`. |
 | File | Shows its status and insertion/deletion counts, e.g. `app.py [modified] +12-3`. File operations include all its hunks. |
 | Hunk | One text hunk. Hunk operations preserve the other hunks in the file. |
 
-History starts collapsed. Selecting or expanding a commit loads its diff and
-changed files. History appears first in oldest-first order and last in
-newest-first order. History is read-only and is excluded from search and File View.
+History appears above the stack in oldest-first order and below it in
+newest-first order. **Stashed changes** appears at the bottom of the tree
+when there are stashes. Both sections start collapsed. Selecting or expanding
+a commit or stash loads its diff, files and hunks. These files are read-only
+and excluded from search and File View.
 
 The working change sections, patch stack, patches, and directories start
 expanded. File hunks start collapsed.
@@ -84,6 +87,7 @@ it detects repository changes.
 | --- | --- |
 | **r** | Refresh repository state. |
 | **n** | Edit the new patch message and choose which changes to include. |
+| **s** | [Stash changes](#stash-changes)… |
 | **c** | Review the empty applied and unapplied patches before confirming `stg clean`. |
 | **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
 | **x** | Run commands and review saved output in the [results matrix](#results-matrix). |
@@ -95,6 +99,34 @@ it detects repository changes.
 The new patch editor includes staged changes by default when available.
 Unstaged changes are selected by default only when there are no staged changes.
 Leave both unchecked to create an empty patch.
+
+### Stash changes
+
+Press **Backslash → s** to save local changes before running a command.
+Optionally enter a message and choose **Stash**. By default Git saves staged,
+unstaged and non-ignored untracked files. If there is nothing to save, Git
+leaves the stash list unchanged.
+
+- **Include untracked files** (`--include-untracked`) starts checked. Clear
+  it to leave untracked files in place.
+- **Keep staged changes in the index** (`--keep-index`) saves the staged
+  changes in the stash and also leaves them staged.
+- **Staged changes only** (`--staged`) leaves unstaged and untracked files
+  in place. It disables the other two options.
+
+Select a stash under **Stashed changes** and press **Space**.
+
+| Key | Action |
+| --- | --- |
+| **a** | Apply the changes and keep the stash. |
+| **p** | Pop the stash. Remove it only after applying the changes successfully. |
+| **d** | Drop the stash without applying it. A dialog asks for confirmation. |
+| **s** | Show the diff stat, including any saved untracked files. |
+
+Apply and Pop use `--index` to restore the original staging. If Git cannot
+apply the changes cleanly, the stash remains available. Check the working
+tree for partial changes or conflicts before retrying. Stash actions affect
+the entire entry. To move individual hunks or lines, apply the stash first.
 
 ### Run a shell command
 
@@ -296,7 +328,7 @@ applicable Delete or Discard confirmation. In File View, **Space → f**
 returns to Patch Preview.
 
 **Space → s** opens a scrollable diff stat for the selected Staged or Unstaged
-group, patch, History commit, directory, file or hunk. In File View it covers
+group, patch, History commit, stash, directory, file or hunk. In File View it covers
 the selected layer. Press **Enter** or **Esc** to close it.
 
 Patch operations use the Selection menu. Shortcuts that open a dialog and
@@ -408,7 +440,7 @@ Use **Delete** to discard selected lines.
 | **Tab / Shift+Tab** | Any | Move focus back to the tree. |
 
 The preview is read-only. Insertions, deletions, and hunk headers are highlighted.
-Selecting a patch or History commit shows its hash, author, date, and
+Selecting a patch, History commit or stash shows its hash, author, date, and
 full commit message above the diff.
 
 Delete and discard confirmations include a diffstat summary of the selected

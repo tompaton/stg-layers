@@ -10,7 +10,7 @@ class Uncommit(SelectionOperation):
     key, label = "u", "Uncommit"
 
     def is_applicable(self, item: TreeItem) -> bool:
-        return item.is_commit
+        return item.is_commit and item.stash_ref is None
 
     def is_enabled(self, item: TreeItem) -> bool:
         history = self.app._history

@@ -194,7 +194,7 @@ def test_workspace_operations_respect_search_and_repository_activity() -> None:
     app.workers = ()
     StgLayersApp.action_workspace_menu(app)
     commands = app._open_command_menu.call_args.args[1]
-    assert "".join(command.key for command in commands) == "rncbx/tvq"
+    assert "".join(command.key for command in commands) == "rnscbx/tvq"
     assert next(command.label for command in commands if command.key == "x") == "Run commands…"
     assert [command.key for command in commands if not command.enabled] == ["x", "/"]
     rebase = next(command for command in commands if command.key == "b")
