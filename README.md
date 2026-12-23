@@ -46,6 +46,7 @@ and excluded from search and File View.
 
 The working change sections, patch stack, patches, and directories start
 expanded. File hunks start collapsed.
+
 Patch status markers are:
 
 | Marker | Meaning |
@@ -86,10 +87,10 @@ it detects repository changes.
 | After Backslash | Action |
 | --- | --- |
 | **r** | Refresh repository state. |
-| **n** | Edit the new patch message and choose which changes to include. |
+| **n** | Create a new patch. |
 | **s** | [Stash changes](#stash-changes)… |
 | **c** | Review the empty applied and unapplied patches before confirming `stg clean`. |
-| **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
+| **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. |
 | **x** | Run commands and review saved output in the [results matrix](#results-matrix). |
 | **/** | Open [Search](#search) in the originating pane. |
 | **t** | Hide or show the tree. |
@@ -100,15 +101,241 @@ The new patch editor includes staged changes by default when available.
 Unstaged changes are selected by default only when there are no staged changes.
 Leave both unchecked to create an empty patch.
 
-### Stash changes
+### Selection menu
+
+The menu shows commands relevant to the selection and greys out commands
+blocked by its current state. In the tree, commands act on the selected item.
+In Patch Preview, **Space → m** lets you choose a destination for selected lines.
+**Space → o** moves lines toward older patches and **Space → n** toward newer ones.
+**Space → d** opens the
+applicable Delete or Discard confirmation. In File View, **Space → f**
+returns to Patch Preview.
+
+**Space → s** opens a scrollable diff stat for the selected Staged or Unstaged
+group, patch, History commit, stash, directory, file or hunk. In File View it covers
+the selected layer. Press **Enter** or **Esc** to close it.
+
+Patch operations use the Selection menu. Shortcuts that open a dialog and
+direct controls such as **Ctrl+Up / Ctrl+Down**, **Enter**, and **Delete**
+remain available. The footer displays the menu prefixes, Search, and the
+available line shortcuts in Patch Preview.
+
+## Stage, unstage, and discard
+
+These commands apply when the **tree** is focused.
+
+| Key | Selected item | Action |
+| --- | --- | --- |
+| **Enter** | Unstaged/Staged group, directory, file, or hunk | Stage/Unstage the selection. |
+| **Space → m** | Staged or Unstaged group, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or another patch. Selecting a group moves all its files. Select **Move** to confirm or **Cancel** to leave changes in place. |
+| **Delete** | Unstaged group, directory, file, or hunk | Confirm, then discard the selection. Tracked files are restored from the index; untracked files are removed. Staged changes are preserved. **Discard cannot be undone.** |
+
+After Enter on a file or hunk, selection advances within the source group.
+On a group or directory, selection stays with that source group or directory.
+Empty groups are left unchanged. Staging and unstaging leave working-tree contents
+unchanged.
+
+## Move changes and reorder patches
+
+**Ctrl+Up / Ctrl+Down** move in the displayed direction. This table describes the
+**default tree order**. The two keys swap roles in **Oldest first** order.
+
+| Selected item | Ctrl+Up — toward newer layers | Ctrl+Down — toward older layers |
+| --- | --- | --- |
+| Unstaged group, directory, file, or hunk | No move: already at the edge. | Stage the selection. |
+| Staged group, directory, file, or hunk | Unstage the selection. | Move the selection into the current patch. |
+| Current-patch directory, file, or hunk | Spill the selection into staged changes. | Move the selection into the adjacent older applied patch. |
+| Other applied-patch directory, file, or hunk | Move the selection into the adjacent newer applied patch. | Move the selection into the adjacent older applied patch. |
+| Unapplied or hidden patch contents | No move. | No move. |
+| Patch node | Reorder one position toward newer patches. | Reorder one position toward older patches. |
+
+Selection follows the moved item. Directory
+and group operations include all contained files, including collapsed descendants.
+These directional transfers and reordering stop at stack edges and do not cross
+the applied/unapplied boundary. The **Space → m** target picker also supports
+nonadjacent and unapplied targets.
+
+Whole-file and directory spills require the selected paths to have no staged
+changes; unstage those changes first. Hunk moves between the current patch and
+staged changes preserve other staged and unstaged changes, including those in the
+same file.
+
+## Patch commands
+
+These commands apply when the **tree** is focused.
+
+| Key | Selected item | Action |
+| --- | --- | --- |
+| **Space → e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
+| **Space → p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
+| **Space → Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
+| **Space → h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
+| **Space → Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
+| **Space → m** | Patch | The source patch is disabled and the previous patch is highlighted when available. Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
+| **Delete** or **Space → d** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
+| **Space → x** | Applied patch or top history commit | [Run a shell command](#run-a-shell-command) at this position. |
+| **Space → c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
+| **Space → u** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
+
+### Conflict recovery
+
+If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed:
+
+| Button | Action |
+| --- | --- |
+| **Undo** | Restore the prior stack with `stg undo --hard` and retry restoring saved local changes. |
+| **Refresh** | Check again after resolving the conflict in another terminal. |
+| **Quit / q / Escape** | Quit to resolve the conflict outside the app. Any recovery stash is retained. |
+
+Stack operations preserve staged, unstaged, and untracked changes. A recovery
+stash is removed only after successful restoration; if a stash conflict is
+resolved manually, the stash remains as a backup. Existing unresolved index
+conflicts lock repository operations behind a **Refresh/Quit** dialog. While the
+dialog is open, it checks every two seconds and marks resolved files with a green
+tick. Select **Refresh** after resolving the conflicts to return to the stack.
+
+## Patch preview
+
+The gutter shows old-file and new-file line numbers from each hunk, in that
+order. Additions only have a new number, and removals only have an old number.
+Headers and wrapped continuations have blank gutters.
+
+Use **s** and **d** directly or **Space → o** and **Space → n** in the menu. For patch
+transfers, **s** moves toward older patches and **d** toward newer patches,
+regardless of tree order. For unstaged lines, **s** stages and **d** is inactive.
+Use **Delete** to discard selected lines.
+
+| Key | Selected item | Action |
+| --- | --- | --- |
+| **f** | File or hunk | Open the File preview. |
+| **n / p** | Any | Select the next / previous hunk in displayed tree order, including hunks in collapsed files. Focus stays in the preview. |
+| **Enter** | Unstaged/Staged file or hunk | Stage or unstage the selection. Selecting a file stages or unstages all its hunks. |
+| **Space → m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. |
+| **Space → o** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
+| **Space → o** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
+| **Space → o** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
+| **Space → n** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
+| **Space → n** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
+| **Space → n** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
+| **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. **Discard cannot be undone.** |
+| **Arrow keys** | Any | Move through the diff. |
+| **Shift+Arrow keys** | Any | Select whole lines: Up/Left moves backward; Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
+| **Page Up / Page Down** | Any | Scroll the preview. The mouse wheel also scrolls. |
+| **Tab / Shift+Tab** | Any | Move focus back to the tree. |
+
+The preview is read-only. Insertions, deletions, and hunk headers are highlighted.
+Selecting a patch, History commit or stash shows its hash, author, date, and
+full commit message above the diff.
+
+Delete and discard confirmations include a diffstat summary of the selected
+patch, files, hunk, or lines.
+
+## File preview
+
+With a file or hunk selected, press **f** from the tree or Patch preview to open
+File view. It combines staged, unstaged, and applied patch changes to that repository
+path. Each hunk is labeled with its source(s).
+
+![Screenshot: File view of diff_preview.py showing overlapping hunks from two named patches, with a separate line-number column for each layer](docs/stg-layers-file-view.png)
+
+The File view gutter starts with the original file's line numbers, followed by
+one column for each layer that changes the path, from oldest to newest. Each
+hunk contributes numbers to its old and new columns using its own ranges. An
+aligned row shows the numbers supplied by all its hunks, with other cells blank.
+Each layer is labeled
+once per block, above its original hunk headers. As you scroll within a block,
+its change-group labels pin to the top of the preview. When an aligned block shows the same line added and then
+removed, File view shows it once in grey with a `~` prefix.
+
+File view is read-only. Moving the tree selection to another file keeps it open.
+The selected file's layer has a bold line-number column and bold added and
+removed lines. Selecting a group, directory, patch, or hunk returns to the Patch
+preview.
+
+| Key | Action |
+| --- | --- |
+| **f** | Return to the Patch preview and select the hunk for the current line. |
+| **n** | Select the file in the next newer layer. |
+| **p** | Select the file in the next older layer. |
+| **Arrow keys** | Move through the diff. |
+| **Shift+Arrow keys** | Select whole lines. Up/Left moves backward and Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
+| **Page Up / Page Down** | Scroll the preview. The mouse wheel also scrolls. |
+| **Tab / Shift+Tab** | Move focus back to the tree. |
+
+Opening File view from a tree hunk jumps to that hunk's first diff line.
+Toggling between previews from a hunk keeps the current line when it can be
+mapped.
+
+Layer navigation stays in File view, skips layers filtered out of the tree,
+and stops at either end.
+
+## Search
+
+Press **/** and type a case-insensitive search string. The starting pane
+determines what is searched.
+
+- **Tree** searches patch, directory, and file names in tree order. Include a
+  slash to search repository-relative file paths, for example `src/app`.
+- **Patch Preview and File View** search diff hunk text across files and patches,
+  including staged and unstaged changes. File View searches applied patches.
+  Each matching diff line is one result.
+
+Search respects View Settings and includes items inside collapsed branches.
+Matching text is highlighted in
+yellow, with a brighter highlight for the active match. 
+
+The status area shows the current match and total. Search keeps the first 100
+results and shows **100+** when there are more. Search starts at the next result
+after the starting selection or diff line, wrapping to the first result as needed.
+
+| Key | Action |
+| --- | --- |
+| **Up / Down** | Go to the previous or next match, wrapping at either end. |
+| **Enter** | Close search and stay at the current match. |
+| **Escape** | Close search and return to the starting location. |
+| **Click the tree** | Cancel search and return to the starting location. |
+
+## View Settings
+
+Press **Backslash**, then **v** from either pane to open View Settings. Select **Apply** to use your
+choices, or press **Escape** or select **Cancel** to keep the current settings.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| **Display order** | Newest first | Shows Unstaged changes → Staged changes → Patch stack, with patches newest to oldest. **Oldest first** reverses the section and patch order. |
+| **Show Hidden patches** | On | Shows hidden patches in the tree. |
+| **Show Unapplied patches** | On | Shows unapplied patches in the tree. |
+| **Wrap lines in diff preview** | Off | Wraps long lines to fit the diff pane. |
+| **Show diff preview line numbers** | On | Shows the old and new file line numbers in the diff gutter. |
+
+When a filter omits patches, the end of the patch stack shows the count for that
+status, for example, `2 Hidden patches not shown` or
+`1 Unapplied patches not shown`. Filters stay active when you refresh.
+
+View Settings are saved when you select **Apply** and restored when you relaunch
+the app. They are shared across repositories and stored in `stg-layers/config.toml`
+under your user config directory. On Linux, this is
+`${XDG_CONFIG_HOME:-$HOME/.config}/stg-layers/config.toml`.
+
+The app also remembers which tree nodes are expanded or collapsed when it
+closes. This state is stored per repository and branch in `stg-layers/config-trees/`
+and restored for matching nodes when you reopen the app.
+
+## Automatic refresh
+
+The repository is checked every two seconds for changes. Refresh keeps the
+current selection and preview when possible. An open search updates its results
+and stays on the current match. If that match disappears, search moves to the
+next match, wrapping to the first when needed.
+
+## Stash changes
 
 Press **Backslash → s** to save local changes before running a command.
 Optionally enter a message and choose **Stash**. By default Git saves staged,
 unstaged and non-ignored untracked files. If there is nothing to save, Git
 leaves the stash list unchanged.
 
-- **Include untracked files** (`--include-untracked`) starts checked. Clear
-  it to leave untracked files in place.
+- **Include untracked files** (`--include-untracked`) Clear to leave untracked files in place.
 - **Keep staged changes in the index** (`--keep-index`) saves the staged
   changes in the stash and also leaves them staged.
 - **Staged changes only** (`--staged`) leaves unstaged and untracked files
@@ -120,7 +347,7 @@ Select a stash under **Stashed changes** and press **Space**.
 | --- | --- |
 | **a** | Apply the changes and keep the stash. |
 | **p** | Pop the stash. Remove it only after applying the changes successfully. |
-| **d** | Drop the stash without applying it. A dialog asks for confirmation. |
+| **d** | Drop the stash without applying it after confirmation. |
 | **s** | Show the diff stat, including any saved untracked files. |
 
 Apply and Pop use `--index` to restore the original staging. If Git cannot
@@ -128,12 +355,9 @@ apply the changes cleanly, the stash remains available. Check the working
 tree for partial changes or conflicts before retrying. Stash actions affect
 the entire entry. To move individual hunks or lines, apply the stash first.
 
-### Run a shell command
+## Run a shell command
 
 Select an applied patch or the top commit in History and press **Space → x**.
-The top commit is the stack base. Select it to test without any patches
-applied, even when the stack is empty. The dialog shows the base commit ID.
-This runs against the local base, which may differ from `origin/main`.
 
 Enter a command such as `pytest -q` and press **Enter** or choose **Run**.
 Commands run in the repository root in a non-interactive shell with your
@@ -161,10 +385,10 @@ the latest 10,000 lines. Scroll to review output. **Escape** cancels a running
 command. Once it finishes, the dialog shows the exit status and elapsed time.
 Run another command or press **Escape** to close and refresh the repository.
 
-#### Saved results
+### Saved results
 
-Press **Ctrl+R** in the runner to see results for the selected patch or stack
-base on the current branch. **Up / Down** previews each command's output,
+Press **Ctrl+R** in the runner to see results for the selected patch.
+**Up / Down** previews each command's output,
 exit status, duration, local start time and commit ID. **Tab** focuses the
 output for scrolling. You can browse with local changes present. Viewing
 results never moves the stack or runs a command.
@@ -188,7 +412,7 @@ under `command-results` beside `config.toml`, one file per repository root.
 The runner shows the latest 10,000 lines. Use **Ctrl+R** for the full output.
 Avoid commands that print secrets.
 
-#### Command library
+### Command library
 
 After a command finishes, the runner saves its text in the project's library,
 including failed and cancelled commands. Running the same command again
@@ -218,11 +442,11 @@ The library is created on the first save. For example, it might contain
 ```toml
 [[commands]]
 name = "Quick tests"
-command = "pytest -q"
+command = "uv run pytest -q"
 
 [[commands]]
 name = "Type check"
-command = "ty check"
+command = "uv run ty check"
 
 [[commands]]
 name = "TODOs"
@@ -310,246 +534,13 @@ finishes. **Skip current passes** skips only successful results for the
 same command text and commit. Failed, cancelled, stale and missing results
 still run.
 
-By default a failure stops the batch at that patch. **Continue after clean
-failures** lets later commands run if the repository is still clean and
-the stack is unchanged. Local edits or unexpected stack changes always
-stop the batch. Press **Escape** to cancel. Unrun cells keep their previous
-results. A completed batch returns to its starting position when safe.
+By default a failure stops the batch at that patch. 
+**Continue after clean failures** lets later commands run if the repository is
+still clean and the stack is unchanged. Local edits or unexpected stack changes
+always stop the batch. Press **Escape** to cancel. 
+Unrun cells keep their previous results. 
+A completed batch returns to its starting position when safe.
 After a stop, press **r** to restore the saved position when offered.
-
-### Selection menu
-
-The menu shows commands relevant to the selection and greys out commands
-blocked by its current state. In the tree, commands act on the selected item.
-In Patch Preview, **Space → m** lets you choose a destination for selected lines.
-**Space → o** moves lines toward older patches and **Space → n** toward newer ones.
-**Space → d** opens the
-applicable Delete or Discard confirmation. In File View, **Space → f**
-returns to Patch Preview.
-
-**Space → s** opens a scrollable diff stat for the selected Staged or Unstaged
-group, patch, History commit, stash, directory, file or hunk. In File View it covers
-the selected layer. Press **Enter** or **Esc** to close it.
-
-Patch operations use the Selection menu. Shortcuts that open a dialog and
-direct controls such as **Ctrl+Up / Ctrl+Down**, **Enter**, and **Delete**
-remain available. The footer displays the menu prefixes, Search, and the
-available line shortcuts in Patch Preview.
-
-### Stage, unstage, and discard
-
-These commands apply when the **tree** is focused.
-
-| Key | Selected item | Action |
-| --- | --- | --- |
-| **Enter** | Unstaged/Staged group, directory, file, or hunk | Stage/Unstage the selection. |
-| **Space → m** | Staged or Unstaged group, file, or hunk | Move the selection from Unstaged, Staged, or a patch to Unstaged, Staged, or another patch. Selecting a group moves all its files. Select **Move** to confirm or **Cancel** to leave changes in place. |
-| **Delete** | Unstaged group, directory, file, or hunk | Confirm, then discard the selection. Tracked files are restored from the index; untracked files are removed. Staged changes are preserved. **Discard cannot be undone.** |
-
-After Enter on a file or hunk, selection advances within the source group.
-On a group or directory, selection stays with that source group or directory.
-Empty groups are left unchanged. Staging and unstaging leave working-tree contents
-unchanged.
-
-### Move changes and reorder patches
-
-**Ctrl+Up / Ctrl+Down** move in the displayed direction. This table describes the
-**default tree order**. The two keys swap roles in **Oldest first** order.
-
-| Selected item | Ctrl+Up — toward newer layers | Ctrl+Down — toward older layers |
-| --- | --- | --- |
-| Unstaged group, directory, file, or hunk | No move: already at the edge. | Stage the selection. |
-| Staged group, directory, file, or hunk | Unstage the selection. | Move the selection into the current patch. |
-| Current-patch directory, file, or hunk | Spill the selection into staged changes. | Move the selection into the adjacent older applied patch. |
-| Other applied-patch directory, file, or hunk | Move the selection into the adjacent newer applied patch. | Move the selection into the adjacent older applied patch. |
-| Unapplied or hidden patch contents | No move. | No move. |
-| Patch node | Reorder one position toward newer patches. | Reorder one position toward older patches. |
-
-Selection follows the moved item. Directory
-and group operations include all contained files, including collapsed descendants.
-These directional transfers and reordering stop at stack edges and do not cross
-the applied/unapplied boundary. The **Space → m** target picker also supports
-nonadjacent and unapplied targets.
-
-Whole-file and directory spills require the selected paths to have no staged
-changes; unstage those changes first. Hunk moves between the current patch and
-staged changes preserve other staged and unstaged changes, including those in the
-same file.
-
-### Patch commands
-
-These commands apply when the **tree** is focused.
-
-| Key | Selected item | Action |
-| --- | --- | --- |
-| **Space → x** | Applied patch or top history commit | [Run a shell command](#run-a-shell-command) at this position. |
-| **Space → e** | Patch | Open its message editor. Clear the name after `Patch:` to generate a name from the first line of the message. **Update** applies the edit. |
-| **Space → p** | Unapplied patch | Push/apply the patch using `stg push`. Stacked Git may reorder patches as needed. |
-| **Space → Shift+P** | Applied or current patch | Pop/unapply the patch using `stg pop`. |
-| **Space → c** | Applied, current, or unapplied patch | Commit the patch into the stack's base using `stg commit`. Stacked Git rearranges the stack as needed. |
-| **Space → u** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
-| **Space → h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
-| **Space → Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
-| **Space → m** | Patch | The source patch is disabled and the previous patch is highlighted when available. Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
-| **Delete** or **Space → d** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
-
-### Conflict recovery
-
-If a stack operation fails (i.e. due to a merge conflict), a dialog is displayed:
-
-| Button | Action |
-| --- | --- |
-| **Undo** | Restore the prior stack with `stg undo --hard` and retry restoring saved local changes. |
-| **Refresh** | Check again after resolving the conflict in another terminal. |
-| **Quit / q / Escape** | Quit to resolve the conflict outside the app. Any recovery stash is retained. |
-
-Stack operations preserve staged, unstaged, and untracked changes. A recovery
-stash is removed only after successful restoration; if a stash conflict is
-resolved manually, the stash remains as a backup. Existing unresolved index
-conflicts lock repository operations behind a **Refresh/Quit** dialog. While the
-dialog is open, it checks every two seconds and marks resolved files with a green
-tick. Select **Refresh** after resolving the conflicts to return to the stack.
-
-### Patch preview
-
-The gutter shows old-file and new-file line numbers from each hunk, in that
-order. Additions only have a new number, and removals only have an old number.
-Headers and wrapped continuations have blank gutters.
-
-Use **s** and **d** directly or **Space → o** and **Space → n** in the menu. For patch
-transfers, **s** moves toward older patches and **d** toward newer patches,
-regardless of tree order. For unstaged lines, **s** stages and **d** is inactive.
-Use **Delete** to discard selected lines.
-
-| Key | Selected item | Action |
-| --- | --- | --- |
-| **f** | File or hunk | Open the File preview. |
-| **n / p** | Any | Select the next / previous hunk in displayed tree order, including hunks in collapsed files. Focus stays in the preview. |
-| **Enter** | Unstaged/Staged file or hunk | Stage or unstage the selection. Selecting a file stages or unstages all its hunks. |
-| **Space → m** | Changes or patch | Choose a target for only the selected added/removed lines within one hunk. The source is excluded from the target list. |
-| **Space → o** | Unstaged file or hunk | Stage only the selected added/removed lines, within a single hunk. |
-| **Space → o** | Staged file or hunk | Move only the selected added/removed lines into the current patch, within a single hunk. Other staged and unstaged changes are preserved. |
-| **Space → o** | Applied patch, file, or hunk | Move selected lines within one hunk to the adjacent older applied patch. |
-| **Space → n** | Other applied patch, file, or hunk | Move selected lines within one hunk to the adjacent newer applied patch. |
-| **Space → n** | Current patch, file, or hunk | Move selected lines within one hunk out of the current patch into staged changes, preserving other staged edits and working-tree contents. |
-| **Space → n** | Staged file or hunk | Unstage only the selected added/removed lines, within a single hunk. |
-| **Delete** | Unstaged/Staged changes or patch | Confirm, then discard only the selected added/removed lines within one hunk. Staged lines are removed from both the index and working tree; patch lines are removed from that patch. Other changes are preserved. **Discard cannot be undone.** |
-| **Arrow keys** | Any | Move through the diff. |
-| **Shift+Arrow keys** | Any | Select whole lines: Up/Left moves backward; Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
-| **Page Up / Page Down** | Any | Scroll the preview. The mouse wheel also scrolls. |
-| **Tab / Shift+Tab** | Any | Move focus back to the tree. |
-
-The preview is read-only. Insertions, deletions, and hunk headers are highlighted.
-Selecting a patch, History commit or stash shows its hash, author, date, and
-full commit message above the diff.
-
-Delete and discard confirmations include a diffstat summary of the selected
-patch, files, hunk, or lines. Long summaries can be scrolled.
-
-### File preview
-
-With a file or hunk selected, press **f** from the tree or Patch preview to open
-File view. It combines staged, unstaged, and applied patch changes to that repository
-path. Each hunk is labeled with its source. Hunks are sorted by their new-file
-start line, with ties ordered from the oldest patch through staged and unstaged
-changes. Changes without hunks appear at the end.
-
-![Screenshot: File view of diff_preview.py showing overlapping hunks from two named patches, with a separate line-number column for each layer](docs/stg-layers-file-view.png)
-
-The File view gutter starts with the original file's line numbers, followed by
-one column for each layer that changes the path, from oldest to newest. Each
-hunk contributes numbers to its old and new columns using its own ranges. An
-aligned row shows the numbers supplied by all its hunks, with other cells blank.
-Box-drawing guides connect each hunk heading to its layer's column. File view
-checks for overlap in a shared version of the file. Overlapping hunks share a
-block when their matching lines establish a clear order. Each layer is labeled
-once per block, above its original hunk headers. As you scroll within a block,
-its change-group labels pin to the top of the preview. Hunks with ambiguous alignment
-appear separately. When an aligned block shows the same line added and then
-removed, File view shows it once in grey with a `~` prefix.
-
-File view is read-only. Moving the tree selection to another file keeps it open.
-The selected file's layer has a bold line-number column and bold added and
-removed lines. Selecting a group, directory, patch, or hunk returns to the Patch
-preview.
-
-| Key | Action |
-| --- | --- |
-| **f** | Return to the Patch preview and select the hunk for the current line. |
-| **n** | Select the file in the next newer layer. |
-| **p** | Select the file in the next older layer. |
-| **Arrow keys** | Move through the diff. |
-| **Shift+Arrow keys** | Select whole lines. Up/Left moves backward and Down/Right moves forward. Reversing direction shrinks the selection back to the current line. |
-| **Page Up / Page Down** | Scroll the preview. The mouse wheel also scrolls. |
-| **Tab / Shift+Tab** | Move focus back to the tree. |
-
-Opening File view from a tree hunk jumps to that hunk's first diff line.
-Toggling between previews from a hunk keeps the current line when it can be
-mapped.
-
-Layer navigation stays in File view, skips layers filtered out of the tree,
-and stops at either end.
-
-### Search
-
-Press **/** and type a case-insensitive search string. The starting pane
-determines what is searched.
-
-- **Tree** searches patch, directory, and file names in tree order. Include a
-  slash to search repository-relative file paths, for example `src/app`.
-- **Patch Preview and File View** search diff hunk text across files and patches,
-  including staged and unstaged changes. File View searches applied patches.
-  Each matching diff line is one result.
-
-Search respects View Settings and includes items inside collapsed branches.
-Moving to a match expands its branch as needed. Matching text is highlighted in
-yellow, with a brighter highlight for the active match. In either preview,
-search scrolls to give the match surrounding context when it falls outside the
-middle third of the viewport.
-
-The status area shows the current match and total. Search keeps the first 100
-results and shows **100+** when there are more. Search starts at the next result
-after the starting selection or diff line, wrapping to the first result as needed.
-
-| Key | Action |
-| --- | --- |
-| **Up / Down** | Go to the previous or next match, wrapping at either end. |
-| **Enter** | Close search and stay at the current match. |
-| **Escape** | Close search and return to the starting location. |
-| **Click the tree** | Cancel search and return to the starting location. |
-
-## View Settings
-
-Press **Backslash**, then **v** from either pane to open View Settings. Select **Apply** to use your
-choices, or press **Escape** or select **Cancel** to keep the current settings.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| **Display order** | Newest first | Shows Unstaged changes → Staged changes → Patch stack, with patches newest to oldest. **Oldest first** reverses the section and patch order. |
-| **Show Hidden patches** | On | Shows hidden patches in the tree. |
-| **Show Unapplied patches** | On | Shows unapplied patches in the tree. |
-| **Wrap lines in diff preview** | Off | Wraps long lines to fit the diff pane. |
-| **Show diff preview line numbers** | On | Shows the old and new file line numbers in the diff gutter. |
-
-When a filter omits patches, the end of the patch stack shows the count for that
-status, for example, `2 Hidden patches not shown` or
-`1 Unapplied patches not shown`. Filters stay active when you refresh.
-
-View Settings are saved when you select **Apply** and restored when you relaunch
-the app. They are shared across repositories and stored in `stg-layers/config.toml`
-under your user config directory. On Linux, this is
-`${XDG_CONFIG_HOME:-$HOME/.config}/stg-layers/config.toml`.
-
-The app also remembers which tree nodes are expanded or collapsed when it
-closes. This state is stored per repository and branch in `stg-layers/config-trees/`
-and restored for matching nodes when you reopen the app.
-
-## Automatic refresh
-
-The repository is checked every two seconds for changes. Refresh keeps the
-current selection and preview when possible. An open search updates its results
-and stays on the current match. If that match disappears, search moves to the
-next match, wrapping to the first when needed.
 
 ## Development
 
