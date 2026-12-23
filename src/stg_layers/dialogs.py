@@ -8,6 +8,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, OptionList, RadioButton, RadioSet, Static, TextArea
+from textual.widgets.option_list import Option
 
 from stg_layers.change_moves import MoveTarget
 from stg_layers.errors import RepositoryError
@@ -286,10 +287,10 @@ class DiffStatDialog(ModalScreen[None]):
         self.dismiss()
 
 
-class DeletePatchDialog(ModalScreen[bool]):
+class DeleteConfirmationDialog(ModalScreen[bool]):
     BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
     DEFAULT_CSS = """
-    DeletePatchDialog { align: center middle; }
+    DeleteConfirmationDialog { align: center middle; }
     #delete-dialog {
         width: 90;
         max-width: 95%;
@@ -304,19 +305,20 @@ class DeletePatchDialog(ModalScreen[bool]):
     #delete-stat Static { width: auto; min-width: 100%; }
     """
 
-    def __init__(self, patch_name: str, *, diffstat: str = "") -> None:
+    def __init__(self, prompt: str, details: str, confirm_label: str = "OK") -> None:
         super().__init__()
-        self.patch_name = patch_name
-        self.diffstat = diffstat
+        self.prompt = prompt
+        self.details = details
+        self.confirm_label = confirm_label
 
     def compose(self) -> ComposeResult:
         with Vertical(id="delete-dialog"):
-            yield Static(Text(f"Delete patch {self.patch_name}?"))
+            yield Static(Text(self.prompt))
             with VerticalScroll(id="delete-stat"):
-                yield Static(Text(self.diffstat or "No changes.", no_wrap=True))
+                yield Static(Text(self.details, no_wrap=True))
             with Horizontal(id="delete-actions"):
                 yield Button("Cancel", id="cancel-delete")
-                yield Button("OK", id="confirm-delete", variant="error")
+                yield Button(self.confirm_label, id="confirm-delete", variant="error")
 
     def on_mount(self) -> None:
         self.query_one("#cancel-delete", Button).focus()
@@ -330,22 +332,21 @@ class DeletePatchDialog(ModalScreen[bool]):
         self.dismiss(True)
 
 
-class DiscardChangesDialog(DeletePatchDialog):
+class DeletePatchDialog(DeleteConfirmationDialog):
+    def __init__(self, patch_name: str, *, diffstat: str = "") -> None:
+        super().__init__(f"Delete patch {patch_name}?", diffstat or "No changes.")
+
+
+class DiscardChangesDialog(DeleteConfirmationDialog):
     def __init__(
         self, patch_name: str, *, diffstat: str = "", source: str | None = "unstaged"
     ) -> None:
-        super().__init__(patch_name, diffstat=diffstat)
-        self.source = source or "unstaged"
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="delete-dialog"):
-            yield Static(Text(f"Discard {self.source} changes in {self.patch_name}?"))
-            yield Static("This cannot be undone. Other changes will be kept.")
-            with VerticalScroll(id="delete-stat"):
-                yield Static(Text(self.diffstat or "No changes.", no_wrap=True))
-            with Horizontal(id="delete-actions"):
-                yield Button("Cancel", id="cancel-delete")
-                yield Button("Discard", id="confirm-delete", variant="error")
+        super().__init__(
+            f"Discard {source or 'unstaged'} changes in {patch_name}?\n"
+            "This cannot be undone. Other changes will be kept.",
+            diffstat or "No changes.",
+            "Discard",
+        )
 
 
 class ConflictDialog(ModalScreen[str | None]):
@@ -487,7 +488,7 @@ class MoveTargetDialog(ModalScreen[MoveTarget | None]):
     DEFAULT_CSS = """
     MoveTargetDialog { align: center middle; }
     #move-dialog {
-        width: 80;
+        width: 110;
         max-width: 95%;
         height: auto;
         max-height: 85%;
@@ -500,27 +501,38 @@ class MoveTargetDialog(ModalScreen[MoveTarget | None]):
     """
 
     def __init__(
-        self, description: str, targets: tuple[MoveTarget, ...], *, patches: tuple[Patch, ...] = ()
+        self,
+        description: str,
+        targets: tuple[MoveTarget, ...],
+        *,
+        source: MoveTarget,
+        patches: tuple[Patch, ...],
     ) -> None:
         super().__init__()
         self.description = description
         self.targets = targets
+        self.source = source
         self.patch_labels = {patch.name: TreeItem.for_patch(patch)[1] for patch in patches}
-        self.default_target = next(
-            (
-                MoveTarget(patch_name=patch.name)
-                for patch in patches
-                if patch.status == PatchStatus.CURRENT
-            ),
-            None,
-        )
+        # Patches arrive oldest first, regardless of the tree's display order.
+        visible = [MoveTarget(patch_name=p.name) for p in patches if p.status != PatchStatus.HIDDEN]
+        if source in visible:
+            index = visible.index(source)
+            self.default_target = visible[index - 1] if index else next(iter(visible[1:]), None)
+        else:
+            self.default_target = next(
+                (MoveTarget(patch_name=p.name) for p in patches if p.status == PatchStatus.CURRENT),
+                None,
+            )
 
     def compose(self) -> ComposeResult:
         with Vertical(id="move-dialog"):
             yield Static(Text(f"Move {self.description} to:"))
             yield OptionList(
                 *(
-                    self.patch_labels.get(target.patch_name or "", Text(target.label))
+                    Option(
+                        self.patch_labels.get(target.patch_name or "", Text(target.label)),
+                        disabled=target == self.source,
+                    )
                     for target in self.targets
                 ),
                 id="move-targets",
@@ -533,9 +545,12 @@ class MoveTargetDialog(ModalScreen[MoveTarget | None]):
 
     def on_mount(self) -> None:
         options = self.query_one("#move-targets", OptionList)
-        options.highlighted = 0 if self.targets else None
         if self.default_target in self.targets:
             options.highlighted = self.targets.index(self.default_target)
+        else:
+            options.highlighted = next(
+                (i for i, target in enumerate(self.targets) if target != self.source), None
+            )
         options.focus()
 
     @on(OptionList.OptionSelected, "#move-targets")
@@ -549,5 +564,5 @@ class MoveTargetDialog(ModalScreen[MoveTarget | None]):
     @on(Button.Pressed, "#confirm-move")
     def confirm(self) -> None:
         index = self.query_one("#move-targets", OptionList).highlighted
-        if index is not None:
+        if index is not None and self.targets[index] != self.source:
             self.dismiss(self.targets[index])

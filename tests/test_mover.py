@@ -131,7 +131,9 @@ def test_reorder_summary_names_the_patch_and_direction(toward_newer: bool) -> No
 
 
 @pytest.mark.parametrize("newest_first", [True, False])
-def test_move_targets_exclude_hidden_patches_and_source(newest_first: bool) -> None:
+def test_move_targets_include_both_working_areas_and_exclude_hidden_patches(
+    newest_first: bool,
+) -> None:
     patches = (
         Patch("first", PatchStatus.APPLIED, "", ()),
         Patch("second", PatchStatus.CURRENT, "", ()),
@@ -143,6 +145,4 @@ def test_move_targets_exclude_hidden_patches_and_source(newest_first: bool) -> N
     staged = MoveTarget(change_area="staged")
     first, second, third = (MoveTarget(patch_name=p.name) for p in patches[:3])
     ordered = (third, second, first) if newest_first else (first, second, third)
-    for source in (unstaged, staged, second):
-        targets = mover.move_targets(source, newest_first=newest_first)
-        assert targets == tuple(t for t in (unstaged, staged, *ordered) if t != source)
+    assert mover.move_targets(newest_first=newest_first) == (unstaged, staged, *ordered)

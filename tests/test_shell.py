@@ -440,6 +440,9 @@ def test_library_edit_reorder_and_recall(repository: StGitRepository) -> None:
             await pilot.press("ctrl+down")
             assert CommandLibrary(path).entries[0].command == "exit 2"
             await pilot.click("#library-edit")
+            assert not app.screen.query_one("#saved-name", Input).selected_text
+            await pilot.press("tab", "x")
+            assert app.screen.query_one("#saved-command", Input).value == "echo firstx"
             app.screen.query_one("#saved-name", Input).value = "Custom"
             app.screen.query_one("#saved-command", Input).value = "echo edited"
             app.screen.query_one("#saved-codes", Input).value = "0, 1"

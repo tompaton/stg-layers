@@ -486,8 +486,15 @@ class StGitRepository:
     def goto_clean_patch(self, name: str | None) -> None:
         self._run_stack_transaction(lambda stg: stg.goto(name), require_clean=True)
 
-    def clean(self) -> None:
-        self._run_stack_transaction(StGit.clean)
+    def clean(self, patches: tuple[str, ...]) -> None:
+        def clean_confirmed(stg: StGit) -> None:
+            if not patches or stg.empty_patches() != patches:
+                raise RepositoryError(
+                    "Empty patches changed. Review the list again before cleaning."
+                )
+            stg.clean()
+
+        self._run_stack_transaction(clean_confirmed)
 
     def rebase(self, *, fetch: bool, detect_merges: bool) -> None:
         if fetch:

@@ -31,6 +31,9 @@ class StgCommands:
             "stg", "series", *(option for option, enabled in options.items() if enabled)
         )
 
+    def series_with_empty_markers(self) -> str:
+        return self.run("stg", "series", "--empty")
+
     def series_with_ids(self) -> str:
         return self.run("stg", "series", "--all", "--commit-id")
 

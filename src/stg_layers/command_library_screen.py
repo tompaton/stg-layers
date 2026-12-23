@@ -35,18 +35,29 @@ class CommandEditor(ModalScreen[bool]):
         with Vertical(id="command-editor"):
             with VerticalScroll(id="editor-fields", can_focus=False):
                 yield Static("Delete saved command?" if self.delete else "Command name")
-                yield Input(entry.name if entry else "", id="saved-name", disabled=self.delete)
+                yield Input(
+                    entry.name if entry else "",
+                    id="saved-name",
+                    select_on_focus=False,
+                    disabled=self.delete,
+                )
                 yield Static("Shell command")
                 yield Input(
-                    entry.command if entry else "", id="saved-command", disabled=self.delete
+                    entry.command if entry else "",
+                    id="saved-command",
+                    select_on_focus=False,
+                    disabled=self.delete,
                 )
                 if not self.delete:
                     yield Static("Success codes (comma-separated)")
                     codes = entry.success_codes if entry else (0,)
-                    yield Input(", ".join(map(str, codes)), id="saved-codes")
+                    yield Input(", ".join(map(str, codes)), id="saved-codes", select_on_focus=False)
                     yield Static("Cell summary · {first} {last} {lines} {exit} {duration}")
                     yield Input(
-                        entry.summary if entry else "", placeholder="Pass", id="saved-summary"
+                        entry.summary if entry else "",
+                        placeholder="Pass",
+                        id="saved-summary",
+                        select_on_focus=False,
                     )
             yield Static(id="editor-error", markup=False)
             with Horizontal():

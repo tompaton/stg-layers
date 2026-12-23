@@ -3099,3 +3099,27 @@ def test_squash_two_unapplied_patches_combines_all_changes(
     (patch,) = repository.stg.load_stack()
     assert patch.name == "second"
     assert {file.path for file in patch.files} == {"text.txt", "other.txt"}
+
+
+@pytest.mark.skipif(
+    shutil.which("git") is None or shutil.which("stg") is None,
+    reason="Git and StGit are required for integration tests",
+)
+def test_clean_only_confirmed_empty_patches(tmp_path: Path) -> None:
+    environment = _git_environment()
+    _create_two_patch_stack(tmp_path, environment)
+    repository = StGitRepository(tmp_path)
+    assert repository.stg.empty_patches() == ()
+    _run(tmp_path, environment, "stg", "new", "-m", "Hidden", "hidden")
+    _run(tmp_path, environment, "stg", "hide", "hidden")
+    _run(tmp_path, environment, "stg", "new", "-m", "TODO", "todo")
+    confirmed = repository.stg.empty_patches()
+    assert confirmed == ("todo",)
+    _run(tmp_path, environment, "stg", "new", "-m", "Future", "future")
+    _run(tmp_path, environment, "stg", "pop")
+    with pytest.raises(RepositoryError, match="Empty patches changed"):
+        repository.clean(confirmed)
+    patches = repository.stg.empty_patches()
+    assert patches == ("todo", "future")
+    repository.clean(patches)
+    assert [name for name, _, _ in repository.stg.series()] == ["first", "second", "hidden"]

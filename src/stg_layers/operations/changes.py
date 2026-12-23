@@ -57,11 +57,12 @@ class MoveTargetOperation(SelectionOperation):
                 return
             mover = MoveController(self.app.repository, self.app._require_loaded_patches())
             selection = mover.target_selection(source)
-            targets = mover.move_targets(selection.source, newest_first=self.app.newest_first)
+            targets = mover.move_targets(newest_first=self.app.newest_first)
             self.app.push_screen(
                 MoveTargetDialog(
                     f"selected lines of {lines.path}" if lines else item.title,
                     targets,
+                    source=selection.source,
                     patches=mover.patches,
                 ),
                 lambda target: self._on_move_target(selection, target),

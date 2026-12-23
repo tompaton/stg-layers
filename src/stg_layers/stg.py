@@ -102,6 +102,16 @@ class StGit:
     def series(self, *, descriptions: bool = False) -> list[tuple[str, PatchStatus, str]]:
         return parse_series(self.stg.series(all_patches=True, descriptions=descriptions))
 
+    def empty_patches(self) -> tuple[str, ...]:
+        # Like clean, series excludes hidden patches by default.
+        names = []
+        for line in self.stg.series_with_empty_markers().splitlines():
+            if len(line) < 4 or line[0] not in " *0" or line[1] not in "+>-":
+                raise RepositoryError(f"Unexpected output from 'stg series --empty': {line!r}")
+            if line[0] != " ":
+                names.append(line[2:].strip())
+        return tuple(names)
+
     def series_with_ids(self) -> list[tuple[str, PatchStatus, str]]:
         patches = []
         for entry, status, _ in parse_series(self.stg.series_with_ids()):

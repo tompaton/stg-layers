@@ -84,7 +84,7 @@ it detects repository changes.
 | --- | --- |
 | **r** | Refresh repository state. |
 | **n** | Edit the new patch message and choose which changes to include. |
-| **c** | Run `stg clean` to remove empty patches. |
+| **c** | Review the empty applied and unapplied patches before confirming `stg clean`. |
 | **b** | Rebase the stack onto its configured upstream. **Fetch first** runs `git fetch`. **Detect merged patches** passes `-m` to StGit. Both options start checked. |
 | **x** | Run commands and review saved output in the [results matrix](#results-matrix). |
 | **/** | Open [Search](#search) in the originating pane. |
@@ -358,7 +358,7 @@ These commands apply when the **tree** is focused.
 | **Space → u** | Newest History commit | Convert the newest commit beneath the stack into one applied patch using `stg uncommit --number 1`. |
 | **Space → h** | Applied, current, or unapplied patch | Hide the patch, unapplying it first if necessary. |
 | **Space → Shift+H** | Hidden patch | Unhide the patch, leaving it unapplied. |
-| **Space → m** | Patch | Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
+| **Space → m** | Patch | The source patch is disabled and the previous patch is highlighted when available. Choose Staged or Unstaged to spill all patch changes, leaving the patch empty. Choose another patch to squash into it, keeping the target name. Edit the combined message and select **Update**. |
 | **Delete** or **Space → d** | Patch | Open an **OK/Cancel** confirmation before deleting it. |
 
 ### Conflict recovery

@@ -106,7 +106,11 @@ class FixtureRepository:
     def goto_clean_patch(self, name: str | None) -> None:
         self.actions.append(("goto", name or "base", None))
 
-    def clean(self) -> None:
+    def empty_patches(self) -> tuple[str, ...]:
+        return ("todo", "future")
+
+    def clean(self, patches: tuple[str, ...]) -> None:
+        assert patches == ("todo", "future")
         self.actions.append(("clean", "", None))
 
     def rebase(self, *, fetch: bool, detect_merges: bool) -> None:
@@ -3993,6 +3997,20 @@ def test_workspace_clean_and_rebase_options() -> None:
         async with app.run_test() as pilot:
             await pilot.pause()
             await pilot.press("backslash", "c")
+            assert not repository.actions
+            names = app.screen.query_one("#delete-stat", VerticalScroll).query_one(Static)
+            assert str(names.content) == "todo\nfuture"
+            await pilot.press("enter")
+            assert not repository.actions
+            await pilot.press("backslash", "c", "escape")
+            assert not repository.actions
+            await pilot.press("backslash", "c")
+            await pilot.click("#confirm-delete")
+            await app.workers.wait_for_complete()
+            assert repository.actions == [("clean", "", None)]
+            repository.stg.empty_patches.return_value = ()
+            await pilot.press("backslash", "c")
+            assert not app.screen.query("#confirm-delete")
             assert repository.actions == [("clean", "", None)]
 
             await pilot.press("backslash", "b")
@@ -5744,8 +5762,15 @@ def test_move_target_picker_moves_captured_selection(
                 preview.move_cursor((preview.text.splitlines().index("+new 10"), 0))
             await pilot.press("space", "m")
             assert isinstance(app.screen, MoveTargetDialog)
-            assert MoveTarget(change_area=source) not in app.screen.targets
-            assert MoveTarget(patch_name="target") in app.screen.targets
+            options = app.screen.query_one("#move-targets", OptionList)
+            assert app.screen.targets == (
+                MoveTarget(change_area="unstaged"),
+                MoveTarget(change_area="staged"),
+                MoveTarget(patch_name="target"),
+            )
+            for index, target in enumerate(app.screen.targets):
+                assert options.get_option_at_index(index).disabled == (target.change_area == source)
+            assert options.highlighted == 2
             await pilot.press("escape")
             assert repository.stg.load_stack()[0].files == ()
             await pilot.press("m")
@@ -5899,7 +5924,7 @@ def test_preview_move_target_always_moves_selected_lines(
 
 
 @pytest.mark.parametrize("reverse_order", [False, True])
-@pytest.mark.parametrize("source_name", ["second", "third"])
+@pytest.mark.parametrize("source_name", ["first", "second", "third", "fourth"])
 def test_move_target_patch_order_matches_tree(
     line_repository: StGitRepository, reverse_order: bool, source_name: str
 ) -> None:
@@ -5936,15 +5961,13 @@ def test_move_target_patch_order_matches_tree(
             assert [target.patch_name for target in dialog.targets if target.patch_name] == [
                 node.data.patch_name
                 for node in patch_nodes
-                if node.data and node is not source and node.data.patch_name != "fifth"
+                if node.data and node.data.patch_name != "fifth"
             ]
             options = dialog.query_one("#move-targets", OptionList)
-            expected_default = (
-                dialog.targets.index(MoveTarget(patch_name="third"))
-                if source_name != "third"
-                else 0
+            expected = {"first": "second", "second": "first", "third": "second", "fourth": "third"}
+            assert options.highlighted == dialog.targets.index(
+                MoveTarget(patch_name=expected[source_name])
             )
-            assert options.highlighted == expected_default
             for index, target in enumerate(dialog.targets):
                 if target.patch_name is None:
                     continue
@@ -5953,7 +5976,9 @@ def test_move_target_patch_order_matches_tree(
                     for node in patch_nodes
                     if node.data and node.data.patch_name == target.patch_name
                 )
-                label = options.get_option_at_index(index).prompt
+                option = options.get_option_at_index(index)
+                assert option.disabled == (target.patch_name == source_name)
+                label = option.prompt
                 assert isinstance(label, Text)
                 assert label.plain == node.label.plain
                 assert label.spans == node.label.spans
@@ -6093,5 +6118,23 @@ def test_file_view_refreshes_other_layers_when_selected_file_is_unchanged() -> N
             assert "working" in app.file_view.text
             assert "working" not in diff.text
             assert "+staged" in diff.text
+
+    asyncio.run(run_app())
+
+
+@pytest.mark.parametrize("source_index", [0, 1])
+def test_move_target_without_patches_selects_other_working_area(source_index: int) -> None:
+    async def run_app() -> None:
+        app = StgLayersApp(FixtureRepository())
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            targets = (MoveTarget(change_area="unstaged"), MoveTarget(change_area="staged"))
+            source = targets[source_index]
+            dialog = MoveTargetDialog(source.label, targets, source=source, patches=())
+            await app.push_screen(dialog)
+            await pilot.pause()
+            options = dialog.query_one("#move-targets", OptionList)
+            assert options.get_option_at_index(source_index).disabled
+            assert options.highlighted == 1 - source_index
 
     asyncio.run(run_app())

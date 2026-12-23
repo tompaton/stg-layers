@@ -289,7 +289,7 @@ class MoveController:
             whole_patch=whole_patch,
         )
 
-    def move_targets(self, source: MoveTarget, *, newest_first: bool) -> tuple[MoveTarget, ...]:
+    def move_targets(self, *, newest_first: bool) -> tuple[MoveTarget, ...]:
         """List working areas first, followed by non-hidden patches in tree order."""
         patches = reversed(self.patches) if newest_first else iter(self.patches)
         targets = [MoveTarget(change_area="unstaged"), MoveTarget(change_area="staged")]
@@ -298,7 +298,7 @@ class MoveController:
             for patch in patches
             if patch.status != PatchStatus.HIDDEN
         )
-        return tuple(target for target in targets if target != source)
+        return tuple(targets)
 
     async def move_to_target(
         self, selection: ChangeSelection, target: MoveTarget, *, message: str | None = None

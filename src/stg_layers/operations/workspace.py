@@ -7,7 +7,12 @@ from typing import TYPE_CHECKING
 
 from stg_layers.change_moves import ChangeSelection, MoveTarget
 from stg_layers.command_matrix import MatrixScreen
-from stg_layers.dialogs import NewPatchDialog, RebaseDialog, ViewSettingsDialog
+from stg_layers.dialogs import (
+    DeleteConfirmationDialog,
+    NewPatchDialog,
+    RebaseDialog,
+    ViewSettingsDialog,
+)
 from stg_layers.errors import RepositoryError
 from stg_layers.settings import ViewSettings
 
@@ -118,10 +123,35 @@ class CreatePatch(WorkspaceOperation):
 
 
 class CleanStack(WorkspaceOperation):
-    key, label = "c", "Clean empty patches"
+    key, label = "c", "Clean empty patches…"
 
     async def execute(self, item: None) -> None:
-        await _run_stack_operation(self.app, "Cleaning empty patches…", self.app.repository.clean)
+        app = self.app
+        if not await app._ensure_repository_ready():
+            return
+        async with app._report_repository_errors():
+            patches = await asyncio.to_thread(app.repository.stg.empty_patches)
+            if not patches:
+                app._show_status("No empty patches to clean.")
+                return
+
+            def confirmed(delete: bool | None) -> None:
+                if delete:
+                    app.run_worker(
+                        _run_stack_operation(
+                            app, "Cleaning empty patches…", partial(app.repository.clean, patches)
+                        ),
+                        exclusive=True,
+                    )
+
+            prompt = (
+                "Delete this empty patch?"
+                if len(patches) == 1
+                else f"Delete these {len(patches)} empty patches?"
+            )
+            app.push_screen(
+                DeleteConfirmationDialog(prompt, "\n".join(patches), "Delete"), confirmed
+            )
 
 
 class Rebase(WorkspaceOperation):
